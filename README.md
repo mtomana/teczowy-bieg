@@ -1,6 +1,8 @@
 # Gwiezdna Dolina · Skok po tęczę 3D
 
-Jednoosobowa gra przeglądarkowa z kamerą za jednorożcem. Galop trwa 60 sekund. Gracz skręca na boki i skacze. Złota gwiazdka daje 1 punkt, różowa wymaga skoku i daje 3 punkty. Rekord jest zapisywany lokalnie w przeglądarce.
+Jednoosobowa gra przeglądarkowa z kamerą za jednorożcem. Jednorożec biegnie 500 metrów przez bajkową dolinę do zamku. Nie ma limitu czasu ani przegranej. Gracz skręca na boki i skacze. Złota gwiazdka daje 1 punkt, różowa wymaga skoku i daje 3 punkty. Rekord jest zapisywany lokalnie w przeglądarce.
+
+Na słabszym telefonie gra po kilku sekundach biegu sama upraszcza grafikę (rozgrywka się nie zmienia). Do testów można wymusić poziom, dopisując do adresu `?quality=low` albo `?quality=high`.
 
 ## Uruchomienie
 
@@ -26,4 +28,4 @@ W razie potrzeby kliknij stronę i wciśnij A na padzie. Klawisz F przełącza p
 - `AGENTS.md` opisuje kod, kierunek prac i ograniczenia testów.
 - `tests/smoke.cjs` to dodatkowy test logiki. Do uruchomienia gry nie potrzeba Node.js.
 
-Kod gry pochodzi z pierwszego wydania 3D z 1 stycznia 2027, rewizja `b9ea8a5e42bdb4793f96726e107a42477f33f20d`. Katalog dist zachowano bez zmian. Archiwum pomija historię Git i identyfikator prywatnego hostingu. Licencja MIT w `dist/three.LICENSE.txt` dotyczy biblioteki Three.js. Archiwum nie ustanawia odrębnej licencji dla gry.
+Kod gry pochodzi z pierwszego wydania 3D z 1 stycznia 2027, rewizja `b9ea8a5e42bdb4793f96726e107a42477f33f20d`. Od tego czasu katalog `dist/` rozwinięto (nowy model jednorożca, krajobraz i meta). Archiwum pomija historię Git i identyfikator prywatnego hostingu. Licencja MIT w `dist/three.LICENSE.txt` dotyczy biblioteki Three.js. Archiwum nie ustanawia odrębnej licencji dla gry.
