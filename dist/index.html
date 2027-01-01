@@ -1,0 +1,49 @@
+<!doctype html><html lang="pl"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Gwiezdna Dolina · Skok po tęczę 3D</title>
+<style>
+*{box-sizing:border-box;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent}
+:root{--ink:#472547;--paper:#fff8e4;--pad:max(16px,env(safe-area-inset-top));font-family:ui-rounded,"Arial Rounded MT Bold","Trebuchet MS",system-ui,sans-serif;color:var(--ink);font-weight:850}
+body{margin:0;overflow:hidden;background:linear-gradient(#59baf8,#d6f6ff 49%,#8dce72 50%);height:100dvh}
+canvas,#screen{position:fixed;inset:0;width:100%;height:100%;display:block}
+#screen{pointer-events:none}
+button{color:inherit;font:inherit;pointer-events:auto;border:0;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:12px}
+button:active{transform:translateY(3px)}
+svg{width:26px;height:26px;stroke:currentColor;fill:none;stroke-width:2.5;stroke-linecap:round;stroke-linejoin:round}
+#bar{position:absolute;top:var(--pad);right:max(15px,env(safe-area-inset-right));display:flex;gap:9px}
+.round,.badge{border-radius:40px;background:var(--paper);box-shadow:0 4px #65416d30,0 1px 9px #47254710;display:flex;align-items:center;justify-content:center;min-height:48px}
+.round{width:48px;padding:0}
+#hud{position:absolute;inset:var(--pad) auto auto max(15px,env(safe-area-inset-left));display:flex;gap:12px}
+.badge{font-size:25px;padding:2px 18px;gap:8px;font-variant-numeric:tabular-nums}
+#score svg{width:31px;height:31px;fill:#ffd549;stroke:#e78a19;stroke-width:1.6}
+#logo{position:absolute;left:50%;transform:translateX(-50%);top:6.5%;width:95%;text-align:center}
+#logo b{display:inline-block;font-size:clamp(13px,1.35vw,22px);color:#fff9de;letter-spacing:2px;padding:6px 20px;background:#84479e;border-radius:20px;box-shadow:0 3px #55365e}
+h1{font-size:min(9vw,12vh);margin:.1em 0;letter-spacing:-.055em;font-weight:1000;line-height:1.03;color:var(--ink);paint-order:stroke fill;-webkit-text-stroke:.13em var(--paper);filter:drop-shadow(0 .07em 0 #57325145)}
+#menu{position:absolute;bottom:max(4%,env(safe-area-inset-bottom));width:100%;display:grid;justify-items:center;gap:16px;text-align:center}
+#go{background:linear-gradient(#ffeb78,#ffca35);padding:10px 49px;border:3px solid #fff3a4;border-radius:60px;font-size:clamp(24px,4vh,39px);font-weight:1000;box-shadow:0 6px #cc712f,0 9px 14px #48254136;min-width:215px}
+#go svg{fill:currentColor;stroke-width:1.2}
+#help{background:#302343dd;border-radius:28px;color:white;font-size:clamp(14px,2.1vh,21px);line-height:1.45;padding:10px 24px;max-width:95%}
+#help strong{color:#ffe997}
+#card{background:#fff7e7f7;border-radius:34px;padding:22px 30px;text-align:center;position:absolute;top:39%;left:50%;transform:translate(-50%,-50%);min-width:min(390px,88%);box-shadow:0 7px #47254742;font-size:20px}
+h2{font-size:clamp(32px,5vh,55px);margin:0 0 12px;letter-spacing:-.045em}
+#touch{position:absolute;inset:auto 0 max(6%,env(safe-area-inset-bottom)) 0;display:flex;justify-content:space-between;align-items:center;padding:0 max(6vw,env(safe-area-inset-left))}
+#stick,#jump{border-radius:50%;border:4px solid #fff8e4;box-shadow:0 5px #47254750;pointer-events:auto;display:flex;align-items:center;justify-content:center}
+#stick{width:clamp(116px,32vw,150px);height:100px;border-radius:65px;background:#37204466;position:relative;justify-content:space-between;padding:0 3px;color:white}
+#stick i{position:absolute;left:calc(50% - 28px);width:56px;height:56px;border-radius:50%;background:#fff6d8;box-shadow:0 4px #be9260}
+#jump{background:#ffda4a;width:99px;height:99px;font-size:21px;font-weight:950}
+#msg{position:absolute;top:17%;width:100%;font-size:32px;text-align:center;color:#fff4ab;text-shadow:0 2px 4px #653526}
+[hidden]{display:none!important}
+@media(orientation:portrait){#logo{top:12%}h1{font-size:min(15.7vw,10vh);line-height:1;margin-top:.17em}h1 span{display:block}#help{max-width:92%;padding:11px 16px}#menu{bottom:max(5.5%,env(safe-area-inset-bottom))}#bar,#hud{gap:6px}.badge{font-size:20px;padding:0 12px;gap:5px}.round{width:42px}.round,.badge{min-height:42px}.round svg{width:22px}#time svg{display:none}}
+@media(max-height:500px){#logo{top:5%}#help{padding:5px 16px}#go{padding:5px 30px}#menu{gap:10px}.round,.badge{min-height:40px}.round{width:40px}#card{padding:12px 20px}}
+</style></head>
+<body><canvas id="world"></canvas><div id="screen">
+<div id="logo"><b>SKOK PO TĘCZĘ 3D</b><h1>Gwiezdna <span>Dolina</span></h1></div>
+<div id="hud" hidden><div class="badge" id="score"><svg viewBox="0 0 24 24"><path d="M12 1 15.6 8.1 23 9.3 17.5 14.8 18.9 22 12 18.6 5.2 22 6.4 14.8 1 9.3 8.5 8.1Z"/></svg><span id="points">0</span></div><div class="badge" id="time"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/></svg><span id="seconds">1:00</span></div></div>
+<div id="bar">
+<button class="round" id="sound" aria-label="Dźwięk"><svg viewBox="0 0 24 24"><path d="M3 9h4l5-5v16l-5-5H3z"/><path id="waves" d="M16 8q4 4 0 8M19 4q8 8 0 16"/></svg></button>
+<button class="round" id="full" aria-label="Pełny ekran"><svg viewBox="0 0 24 24"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"/></svg></button>
+<button class="round" id="stop" aria-label="Pauza" hidden><svg viewBox="0 0 24 24"><path d="M8 5v14m8-14v14" stroke-width="4"/></svg></button></div>
+<div id="card" hidden><h2 id="heading"></h2><div id="stats"></div></div>
+<div id="menu"><button id="go"><svg viewBox="0 0 24 24"><path d="M5 3 21 12 5 21Z"/></svg><span id="action">Graj</span></button><div id="help"></div></div>
+<div id="touch" hidden><div id="stick"><svg viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></svg><i id="knob"></i><svg viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg></div><button id="jump">Skok</button></div><div id="msg"></div>
+</div><script src="three.min.js"></script><script src="lite.js"></script><script src="game.js"></script></body></html>
