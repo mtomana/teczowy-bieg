@@ -1,6 +1,7 @@
 'use strict'
 // Model jednorożca i gwiazdki. Wszystko powstaje w kodzie, raz przy starcie.
-// Korzysta z globalnych T, group, obj, sphere, cyl i liteParts z game.js (wywoływany dopiero stamtąd).
+// Korzysta z globalnych T, group, obj, sphere, cyl i liteParts z game.js (wywoływany dopiero stamtąd)
+// oraz ze szkieletu i wag skóry z animation.js.
 // Nie wolno tu używać rnd(): to ziarno świata.
 
 const V=(x,y,z)=>new THREE.Vector3(x,y,z),C=hex=>new THREE.Color(hex)
@@ -85,11 +86,20 @@ const parts=[
  [sdfBlob(.17,1.84,-.98,.23,.2,.23),.11],[sdfBlob(-.17,1.84,-.98,.23,.2,.23),.11], // policzki
  [sdfCone(0,1.86,-1.08,.27,0,1.77,-1.39,.19),.1],     // krótki pyszczek
 ]
+// nogi są częścią tej samej skóry co tułów, więc nie ma szwu przy biodrze; liczone dla |x|
+const limbs=[[-.46,-.015],[.46,.04]].map(([z,knee])=>({z,parts:[
+ sdfCone(.267,1,z,.15,.267,.62,z+knee,.118),sdfCone(.267,.62,z+knee,.118,.267,.43,z+knee*.4,.098),
+ sdfCone(.267,.43,z+knee*.4,.098,.267,.28,z,.112),sdfCone(.267,.28,z,.112,.267,.15,z,.094)]}))
+const smin=(a,b,k)=>{const h=Math.max(k-Math.abs(a-b),0)/k;return Math.min(a,b)-h*h*k*.25}
 function sdf(x,y,z){
  let d=parts[0][0](x,y,z)
- for(let i=1;i<parts.length;i++){
-  const b=parts[i][0](x,y,z),k=parts[i][1],h=Math.max(k-Math.abs(d-b),0)/k
-  d=Math.min(d,b)-h*h*k*.25}
+ for(let i=1;i<parts.length;i++)d=smin(d,parts[i][0](x,y,z),parts[i][1])
+ const ax=Math.abs(x)
+ if(y<1.45&&Math.abs(ax-.267)<.5)for(let l=0;l<2;l++){
+  const limb=limbs[l];if(Math.abs(z-limb.z)>.5)continue
+  let m=limb.parts[0](ax,y,z)
+  for(let i=1;i<4;i++)m=smin(m,limb.parts[i](ax,y,z),.04)
+  d=smin(d,m,.09)}
  return d
 }
 function gradient(p){
@@ -128,7 +138,7 @@ function sample(lo,h,nx,ny,nz){
  return f
 }
 function skin(b,h){
- const n=[2*Math.ceil(.68/h)+1,Math.ceil(2.14/h)+1,Math.ceil(2.6/h)+1],lo=[-(n[0]-1)/2*h,.42,-1.66]
+ const n=[2*Math.ceil(.68/h)+1,Math.ceil(2.56/h)+1,Math.ceil(2.6/h)+1],lo=[-(n[0]-1)/2*h,0,-1.66]
  const [nx,ny,nz]=n,f=sample(lo,h,nx,ny,nz),stride=[1,nx,nx*ny]
  const vert=new Int32Array(nx*ny*nz).fill(-1),pos=[],norm=[],col=[],idx=[],paintAt=skinPainter()
  const corner=[0,1,2,3,4,5,6,7].map(c=>(c&1)+(c>>1&1)*nx+(c>>2&1)*nx*ny)
@@ -199,15 +209,18 @@ function face(matte,gloss,shine){
  const mouth=[-.62,-.4,-.14,.14,.4,.62].map(x=>surface(V(0,1.78,-1.33),V(x,-.5+.42*x*x,-.8),.004).p)
  sweep(gloss,mouth,{out:(t,p)=>gradient(p),radius:u=>.004+.012*Math.sin(u*Math.PI),flat:.6,color:C(0xa8416c),seg:14,around:5})
 }
-function ears(matte){
+function ears(matte,rig){
  const white=C(WHITE),pink=C(PINK)
  for(const s of [-1,1]){
   const q=new T.Quaternion().setFromEuler(new T.Euler(-.08,s*-.25,s*-.42)),base=V(s*.27,2.3,-.72)
+  const from=matte.pos.length/3
   grid(matte,10,16,(u,a)=>{
    const w=.135*Math.pow(1-u*u,.75)*(.8+.35*Math.sin(Math.PI*u*.8))+.004,cx=Math.cos(a),cz=Math.sin(a)
    const inner=cz<0?1-cx*cx:0                              // przednia ścianka jest wklęsła i różowa
    const p=V(cx*w,u*.38,cz*w*.58+inner*w*.62-u*u*.04).applyQuaternion(q).add(base)
-   return [p,white.clone().lerp(pink,ease(.35,.75,inner)*ease(1,.8,u)*ease(0,.2,u))]})}
+   return [p,white.clone().lerp(pink,ease(.35,.75,inner)*ease(1,.8,u)*ease(0,.2,u))]})
+  bindSkin(matte,from,(x,y,z,add,k)=>{
+   const w=ease(0,.35,Math.floor(k/16)/10);add(rig.id.head,1-w);add(rig.id[s<0?'earL':'earR'],w)})}
 }
 function horn(gloss){
  const base=surface(V(0,1.99,-.83),V(0,.88,-.47)).p.add(V(0,-.05,.025))
@@ -222,12 +235,14 @@ function horn(gloss){
 
 // --- grzywa i grzywka
 const RAINBOW=[0xff5c9d,0xff9a3c,0xffd93d,0x5fd98a,0x45c3f7,0xa978f5]
-function lock(b,points,width,hex,out,seg=14){
- const base=C(hex),tip=base.clone().lerp(C(0xffffff),.3)
+// weigh(x,y,z,dodaj,u) przypisuje wierzchołki kosmyka do kości; u biegnie od nasady do końca
+function lock(b,points,width,hex,out,seg,weigh){
+ const base=C(hex),tip=base.clone().lerp(C(0xffffff),.3),from=b.pos.length/3
  sweep(b,points,{out,flat:.5,seg,around:7,color:(u,a)=>base.clone().lerp(tip,ease(.35,1,u)*.8+Math.max(0,Math.sin(a))*.14),
   radius:u=>width*(u<.25?.55+.45*Math.sin(u/.25*Math.PI/2):Math.pow(Math.max(0,Math.cos((u-.25)/.75*Math.PI/2)),1.15))+.007*(u<.999)})
+ bindSkin(b,from,(x,y,z,add,k)=>weigh(x,y,z,add,Math.floor(k/7)/seg))
 }
-function mane(hair){
+function mane(hair,rig){
  // grzbiet od czubka głowy po kłąb: punkt wewnętrzny i kierunek na zewnątrz
  const crest=[[V(0,2.05,-.86),V(0,1,-.12)],[V(0,2.03,-.82),V(0,1,.45)],[V(0,1.97,-.8),V(0,.52,.86)],[V(0,1.76,-.72),V(0,.18,1)],[V(0,1.52,-.66),V(0,.45,.9)],[V(0,1.22,-.42),V(0,.86,.5)]]
  const ridge=s=>{
@@ -239,11 +254,12 @@ function mane(hair){
   return surface(from,dir,lift).p}
  // grubość kosmyka: od osi głowy i szyi na zewnątrz (tańsze niż gradient pola)
  const out=(t,p)=>V(p.x,p.y-Math.max(1.2,Math.min(2,p.y-.15)),p.z+.72)
+ const chain=k=>(x,y,z,add,u)=>skinMane(rig,k,u,x,y,z,add)
  const strand=(s,angle,slide,width,hex,lift)=>{
   const side=Math.sign(angle),end=on(s+slide,angle,lift+.05)
   lock(hair,[on(s-.06,-.12*side,-.03),on(s,angle*.25,lift+.02),on(s+slide*.35,angle*.65,lift+.025),on(s+slide*.7,angle*.92,lift+.03),end,
    end.clone().add(V(.04*side,-.12,.05)),end.clone().add(V(.08*side,-.15,.17)),end.clone().add(V(.11*side,-.06,.23))],
-   width,hex,out,18)}
+   width,hex,out,18,chain(Math.min(3,Math.floor(s*4))))}
  // kosmyki spływają w dół i do tyłu po prawej stronie szyi; dwa kolory na każdym odcinku
  for(let i=0;i<12;i++){
   const s=.03+i*.066,hex=RAINBOW[i>>1],odd=i%2
@@ -256,11 +272,13 @@ function mane(hair){
   [RAINBOW[0],.1,[p(-.02,1,.05,-.02),p(.08,1,-.36,.08),p(.3,.84,-.56,.08),p(.55,.66,-.56,.08),p(.72,.6,-.4,.1),p(.68,.72,-.34,.13)]],
   [RAINBOW[1],.09,[p(0,1,.12,-.02),p(.2,1,-.14,.1),p(.5,.86,-.3,.08),p(.78,.62,-.24,.07),p(.88,.46,-.08,.1),p(.84,.55,0,.14)]],
   [RAINBOW[5],.08,[p(.02,1,-.05,-.02),p(-.14,1,-.34,.07),p(-.36,.82,-.48,.06),p(-.56,.68,-.38,.07),p(-.66,.72,-.22,.11)]],
- ])lock(hair,path,w,hex,out,13)
+ ])lock(hair,path,w,hex,out,13,chain(4))
 }
-function tailLocks(hair){
- // pióropusz: kosmyki oplatają wspólną oś (współrzędne względem grupy ogona 0,1.04,.67)
- const axis=new T.CatmullRomCurve3([V(0,.13,-.05),V(0,.36,.23),V(0,.29,.52),V(0,0,.69),V(0,-.31,.75),V(0,-.5,.92),V(0,-.43,1.08)])
+// oś ogona we współrzędnych względem jego nasady TAIL_OFFSET
+const tailAxis=()=>new T.CatmullRomCurve3([V(0,.13,-.05),V(0,.36,.23),V(0,.29,.52),V(0,0,.69),V(0,-.31,.75),V(0,-.5,.92),V(0,-.43,1.08)])
+function tailLocks(hair,rig){
+ // pióropusz: kosmyki oplatają wspólną oś
+ const axis=tailAxis()
  const swell=u=>.04+.19*Math.sin(Math.PI*Math.min(1,u*.86))
  const strand=(angle,spread,from,to,width,hex,twist,seg)=>{
   const pts=[]
@@ -268,7 +286,9 @@ function tailLocks(hair){
    const u=from+(to-from)*i/6,p=axis.getPoint(u),d=axis.getTangent(u),side=V(1,0,0),top=V().crossVectors(d,side).normalize()
    const a=angle+twist*u,r=swell(u)*spread*ease(0,.12,u)
    pts.push(p.addScaledVector(side,Math.sin(a)*r*1.25).addScaledVector(top,Math.cos(a)*r))}
-  lock(hair,pts,width,hex,(t,p)=>p.clone().sub(axis.getPoint(Math.min(1,t*to))),seg)}
+  const first=hair.pos.length/3
+  lock(hair,pts,width,hex,(t,p)=>p.clone().sub(axis.getPoint(Math.min(1,t*to))),seg,(x,y,z,add,u)=>skinTail(rig,from+(to-from)*u,add))
+  for(let k=first;k<hair.pos.length/3;k++)for(let j=0;j<3;j++)hair.pos[k*3+j]+=TAIL_OFFSET[j]}
  // kolory po kolei od lewej do prawej; krótsze kosmyki w tych samych kolorach dodają puszystości
  for(let i=0;i<6;i++)strand((i-2.5)*.7,1,0,i%2?1:.94,.138,RAINBOW[i],.12,20)
  for(let i=0;i<6;i++)strand((i-2.5)*.9+.2,1.55,.06,.6+.11*(i%3),.08,RAINBOW[i],.2,15)
@@ -291,23 +311,14 @@ function scarf(matte){
    radius:u=>(.035+.045*u)*(u>.999?0:1),color:u=>teal.clone().lerp(deep,u>.72&&u<.88?.9:u*.3)})}
 }
 
-// --- nogi i różowe kopytka; y liczone od biodra (0,91 nad ziemią)
-function limb(b,profile,color,around){
- const curve=new T.CatmullRomCurve3(profile.map(([y,r,z])=>V(r,y,z||0)),false,'centripetal')
- grid(b,(profile.length-1)*2,around,(u,a)=>{
-  const q=curve.getPoint(u),r=Math.max(0,q.x)
-  return [V(Math.cos(a)*r,q.y,q.z+Math.sin(a)*r),color(q.y)]})
-}
-function legGeometry(hind){
- const white=C(WHITE),shade=C(0xddd0ee),b=bag(),z=hind?1:0
- limb(b,[[.17,0],[.13,.1],[.03,.15],[-.12,.16,.012*z],[-.3,.134,.038*z],[-.46,.105,.048*z],[-.58,.116,.018*z],[-.67,.107],[-.76,.112],[-.8,.06]],
-  y=>white.clone().lerp(shade,ease(1.1,.55,y+.91)*.5),14)   // ten sam cień co na tułowiu
- return geometry(b.pos,b.norm,b.col,b.idx)
-}
-function hoofGeometry(){
- const pink=C(0xff5aa8),light=C(0xff9ccc),b=bag()
- limb(b,[[-.68,0],[-.685,.1],[-.705,.135],[-.76,.14],[-.84,.154],[-.882,.165],[-.903,.15],[-.91,.1],[-.91,0]],y=>pink.clone().lerp(light,ease(-.75,-.69,y)),14)
- return geometry(b.pos,b.norm,b.col,b.idx)
+// --- różowe kopytka; podeszwa leży na y=0
+function hoof(b,x,z){
+ const pink=C(0xff5aa8),light=C(0xff9ccc),from=b.pos.length/3
+ const curve=new T.CatmullRomCurve3(HOOF_PROFILE.map(([r,y])=>V(r,y,0)),false,'centripetal')
+ grid(b,16,14,(u,a)=>{
+  const q=curve.getPoint(u),r=Math.max(0,q.x),y=Math.max(0,q.y)
+  return [V(x+Math.cos(a)*r,y,z+Math.sin(a)*r),pink.clone().lerp(light,ease(.16,.22,y))]})
+ return from
 }
 
 // --- tryb uproszczony: ręcznie dobrane elipsy [x,y,z,szerokość,wysokość,kolor,obrót]
@@ -329,21 +340,29 @@ function liteModel(body,tail){
   add(tail,[[x*.6,.2,.2,.12,.17,hex(i)],[x,.17,.52,.13,.19,hex(i)],[x*1.25,-.15,.7,.12,.2,hex(i)],[x*1.4,-.47,.84,.09,.14,hex(i)]])}
 }
 
+// Zwraca szkielet (null w trybie uproszczonym). W legs trafiają cztery nogi: LP, LT, PP, PT.
 function unicornModel(pony,body,tail,legs,lite){
- for(const s of [-1,1])for(const f of [-1,1])legs.push(group(pony,s*.267,.91,f*.46))
  if(lite){
+  for(const s of [-1,1])for(const f of [-1,1])legs.push(group(pony,s*.267,.91,f*.46))
   liteModel(body,tail)
   for(const l of legs){obj(l,sphere,0xfdf6f8,0,-.335,0,.163,.464,.167);obj(l,cyl,0xff5aa8,0,-.79,0,.171,.22,.174)}
-  return}
+  return null}
+ const rig=ponyRig(pony)
  const std=roughness=>new T.MeshStandardMaterial({vertexColors:true,roughness,metalness:0})
- const coat=std(.72),hairMat=std(.5),glossMat=std(.2),hoofMat=std(.27)
- const matte=bag(),hair=bag(),gloss=bag(),shine=bag(),plume=bag()
- skin(matte,.057);ears(matte);scarf(matte)
- face(matte,gloss,shine);horn(gloss);mane(hair);tailLocks(plume)
- solid(matte,coat,body);solid(hair,hairMat,body);solid(gloss,glossMat,body)
- solid(shine,new T.MeshBasicMaterial({color:0xffffff}),body);solid(plume,hairMat,tail)
- const hoof=hoofGeometry(),front=legGeometry(false),hind=legGeometry(true)
- legs.forEach((l,i)=>l.add(new T.Mesh(i%2?hind:front,coat),new T.Mesh(hoof,hoofMat)))
+ const matte=bag(),hair=bag(),gloss=bag(),shine=bag()
+ const rigid=(b,from,bone)=>bindSkin(b,from,(x,y,z,add)=>add(rig.id[bone],1))
+ const count=b=>b.pos.length/3
+ const onSkin=(b,from)=>bindSkin(b,from,(x,y,z,add)=>skinBody(rig,x,y,z,add))
+ skin(matte,.052);onSkin(matte,0);ears(matte,rig)
+ let from=count(matte);scarf(matte);onSkin(matte,from)
+ from=count(matte);face(matte,gloss,shine);horn(gloss)
+ rigid(matte,from,'head');rigid(gloss,0,'head');rigid(shine,0,'head')
+ mane(hair,rig);tailLocks(hair,rig)
+ for(let i=0;i<4;i++)rigid(gloss,hoof(gloss,i<2?-.267:.267,i%2?.46:-.46),'hoof'+i)
+ skinnedMesh(rig,matte,std(.72));skinnedMesh(rig,hair,std(.5));skinnedMesh(rig,gloss,std(.22))
+ skinnedMesh(rig,shine,new T.MeshBasicMaterial({color:0xffffff,vertexColors:true}))
+ for(let i=0;i<4;i++)legs.push(rig.bones[rig.id['upper'+i]])
+ return rig
 }
 
 // --- pulchna gwiazdka: zaokrąglony obrys i wypukły przekrój po obu stronach

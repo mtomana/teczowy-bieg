@@ -36,7 +36,7 @@ let seed=768
 function rnd(){seed=(seed*16807)%2147483647;return seed/2147483647}
 const pony=group(scene),body=group(pony),legs=[],tail=group(body,0,1.04,.67)
 const white=0xfff8ef
-unicornModel(pony,body,tail,legs,renderer.lite)
+const animatePony=ponyAnimator(unicornModel(pony,body,tail,legs,renderer.lite),body,tail,legs)
 const shadowMat=new T.MeshBasicMaterial({color:0x714029,transparent:true,opacity:.23,depthWrite:false})
 const shadow=ball(scene,shadowMat,0,.027,0,.66,.009,1.03)
 function path(d){return 2.85*sin(d*.057)+1.2*sin(d*.112)}
@@ -71,7 +71,7 @@ function glitter(p){
  let m=sparks[burst++%sparks.length];m.position.copy(p);m.visible=true
  m.userData={x:sin(i*2.4)*3.3,y:rnd()*5+1,z:cos(i*2.4)*3.3,t:.54}
  }}
-let mode='home',score=0,dist=0,lane=0,vel=0,air=0,vy=0,t=0,phase=0,record=0,again=0,combo=0,coast=0
+let mode='home',score=0,dist=0,lane=0,vel=0,air=0,vy=0,t=0,record=0,again=0,combo=0,coast=0
 const COAST=11 // tyle metrów jednorożec wybiega za linię mety
 let keys={},joy=0,finger=null,device='',touchMode=matchMedia('(pointer:coarse)').matches||navigator.maxTouchPoints>0
 if(innerWidth<540&&innerHeight>innerWidth)touchMode=true;let muted=false,audio,vertical=false,pad=null,oldA=false,oldPause=false,analog=0
@@ -176,7 +176,7 @@ function poll(){
 function step(dt){
  let axis=joy||analog||Number(keys.ArrowRight||keys.KeyD||false)-Number(keys.ArrowLeft||keys.KeyA||false)
  vel+=(axis*8-vel)*(1-Math.exp(-dt*17))
- lane=max(-3.64,min(3.64,lane+vel*dt));dist+=9.6*dt;phase+=dt*13
+ lane=max(-3.64,min(3.64,lane+vel*dt));dist+=9.6*dt
  vy-=23*dt;air+=vy*dt;if(air<=0)air=vy=0
  for(let s of collectibles){
  if(s.got||abs(s.d-dist)>.96||abs(s.lane-lane)>1.12||s.up&&air<.69)continue
@@ -184,18 +184,15 @@ function step(dt){
  if(s.up){$('msg').textContent='+3';combo=t+.55}}
  if(t>combo)$('msg').textContent=''
  if(dist>=FINISH){ // meta: jednorożec staje prosto przy bramie
- dist=FINISH;air=vy=vel=phase=0;mode='end';again=t+.5;record=max(record,score);try{localStorage.galopBest=record}catch{}fx(414,.47);ui()}
+ dist=FINISH;air=vy=vel=0;mode='end';again=t+.5;record=max(record,score);try{localStorage.galopBest=record}catch{}fx(414,.47);ui()}
 }
 function render(dt){
- const home=mode==='home',run=mode==='run'
- if(mode==='end'){coast=min(COAST,coast+dt*9.6*(1-coast/(COAST+2)));phase+=dt*13*(1-coast/COAST)}
+ const home=mode==='home'
+ if(mode==='end')coast=min(COAST,coast+dt*9.6*(1-coast/(COAST+2)))
  const at=dist+coast,x=path(at)+lane,settle=coast/COAST
  pony.position.set(x,air,-at);pony.rotation.y=home?-2.34+sin(t*.72)*.08:-yaw(at)-vel*.046
  shadow.position.set(x,.023,-at);shadow.scale.x=.69-air*.09
- body.position.y=run?.055*sin(phase*2):.035*sin(t*3)
- body.rotation.x=air>0?vy*.019:sin(phase)*.034
- legs.forEach((l,i)=>{l.rotation.x=air?(i%2?.4:-.51):sin(phase+(i===0||i===3?0:pi))*.64*(1-settle)})
- tail.rotation.x=-.13+sin(phase+2*t)*.139;tail.rotation.y=.23*sin(t*4)
+ animatePony(dt,mode,at,air,vy,vel,settle,t)
  for(let s of collectibles){
  let near=s.d-at
  s.g.visible=s.sh.visible=!s.got&&near>-1.2&&near<69
