@@ -84,7 +84,7 @@ function lite(canvas,T){
   }
   for(let l of legs)for(let child of l.children){
    let center=child.getWorldPosition(new T.Vector3())
-   part(center.x,center.y,center.z,.17,child.geometry===cyl?.13:.455,child.geometry===cyl?'#ffb632':'#fff9ed',.42*l.rotation.x)}
+   part(center.x,center.y,center.z,.17,child.geometry===cyl?.13:.455,child.geometry===cyl?'#ff5aa8':'#fdf6f8',.42*l.rotation.x)}
   for(let o of commands.sort((a,b)=>a.k-b.k))o.fn()
   for(let s of sparks)if(s.visible)orb(s.position.x,s.position.y,s.position.z,.081,.081,'#fffda6')
  }

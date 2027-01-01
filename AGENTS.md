@@ -22,15 +22,17 @@ Rozwijasz wyłącznie wersję 3D TPP. Właściciel chce poprawić grafikę i wra
 - Familijna gra dla dzieci w wieku około 4–7 lat. Uniwersalny tytuł i bohaterowie, bez personalizowania pod jedno dziecko.
 - Kamera podąża za postacią. Automatyczny galop, skręcanie i skok dają się obsłużyć dwoma kciukami. Po ominięciu gwiazdki gracz biegnie dalej.
 - Pion i poziom na telefonie, komputer z padem i telewizorem, klawiatura. Duże elementy i czytelna trasa. Gra obsługuje pierwszy wykryty pad.
-- Styl bajkowy, jasne kolory, kremowy jednorożec, fioletowo-różowa grzywa i ogon, złoty róg i kopytka, turkusowa chusta. Interfejs po polsku.
+- Styl bajkowy, jasne kolory, biały zaokrąglony jednorożec z dużymi oczami, tęczowa grzywa i długi tęczowy ogon, złoty spiralny róg, różowe kopytka, turkusowa chusta. Interfejs po polsku.
 - Statyczne pliki i lokalne zasoby. Wersja bazowa generuje modele oraz krótkie efekty dźwiękowe w kodzie. Nie ma osobnych plików GLB, tekstur, nagrań ani muzyki.
 
 ## Mapa kodu
 
 | Plik lub symbol | Rola |
 | --- | --- |
-| dist/index.html | HTML, CSS, HUD, ikony SVG, menu, przyciski dotykowe. Ładuje skrypty klasyczne w kolejności three.min.js, lite.js, game.js. |
-| dist/game.js, pony, body, legs, tail, strand | Model jednorożca. Funkcja merge łączy nieruchome siatki, ruchome części zostają osobnymi grupami. |
+| dist/index.html | HTML, CSS, HUD, ikony SVG, menu, przyciski dotykowe. Ładuje skrypty klasyczne w kolejności three.min.js, lite.js, unicorn.js, game.js. |
+| dist/unicorn.js, unicornModel | Model jednorożca: skóra z pola odległości (sdf, surface nets), twarz, róg, grzywa, ogon, chusta, nogi i kopytka. liteModel to ręczna lista elips dla trybu uproszczonego. |
+| dist/unicorn.js, starGeometry | Wspólna pulchna geometria gwiazdek. |
+| dist/game.js, pony, body, legs, tail | Grupy modelu animowane w render. Funkcja merge łączy nieruchome siatki scenerii. |
 | path, yaw, tree, field, rainbowCols | Oś trasy, drzewa, domki, łąka, chmury i tęczowe bramy. Oś Y jest skierowana w górę, bieg odbywa się w kierunku ujemnej osi Z. |
 | newTrail, step | Pozycje gwiazdek, ruch, fizyka skoku i punktacja. Układ jest stały. Zmienna blue wskazuje obecnie różowy materiał. |
 | resize, ui, stick, poll, begin, pause | Orientacja ekranu, sterowanie, wykrywanie pada i stany home, run, pause, end. |
@@ -50,11 +52,16 @@ Obserwacje z uruchomienia w Chromium 1 stycznia 2027, przed zmianami graficznymi
 - `merge` nadaje scalonym siatkom wspólny `MeshLambertMaterial`, więc większość sceny nie używa PBR. Materiały zmieniaj razem z elementami danego kroku.
 - Koszt przykładowej klatki: około 241 tys. trójkątów i 61 wywołań rysowania. To punkt odniesienia dla kolejnych kroków.
 
+## Zmiany po wersji bazowej
+
+- Model jednorożca i gwiazdki zastąpione (unicorn.js): gładka bryła, tęczowa grzywa i ogon, chusta z węzłem, MeshStandardMaterial z kolorami wierzchołków. Około 23,5 tys. trójkątów i 13 wywołań rysowania; generowanie około 60 ms na komputerze (około 165 ms przy czterokrotnie spowolnionym procesorze). Uwagi o wałkach grzywy i elipsoidach w sekcji wyżej są już nieaktualne.
+- Nogi poruszają się nadal jak dawniej (bez kolan).
+
 ## Propozycja kolejności kroków
 
 Lista nie jest zatwierdzonym zleceniem. Każdy krok wymaga osobnego polecenia właściciela.
 
-1. Model jednorożca: gładka bryła, grzywa, ogon, chusta, materiały PBR. Zachowaj odrębne grupy animowane.
+1. Model jednorożca: gładka bryła, grzywa, ogon, chusta, materiały PBR. Zachowaj odrębne grupy animowane. (Zrobione.)
 2. Animacja: nogi z kolanami, galop, wybicie i lądowanie, bezwładność grzywy i ogona.
 3. Tęcza i kamera: łuk znika lub staje się przezroczysty, gdy zasłania postać.
 4. Światło i otoczenie: miękkie cienie, faktura drogi i trawy, drzewa, krzewy i domki. Złote gwiazdy muszą wyróżniać się na jasnej drodze.
@@ -76,6 +83,7 @@ Propozycja, jeszcze niepotwierdzona przez właściciela: modele nadal tworzyć w
 
 - Kamera ma odrębne parametry dla pionu i poziomu. W trakcie zmiany orientacji wynik i czas mają pozostać bez zmian.
 - Prędkość 9,6 jednostki/s i 60 sekund dają 576 jednostek. Na trasie jest 96 gwiazdek w odstępach po 6 jednostek, co szósta jest różowa. Przy zmianie tempa lub czasu przelicz długość trasy, rozstaw i zasięg dekoracji.
-- Przed scaleniem modelu tryb uproszczony zbiera geometrię do liteParts. Zmiana modelu lub kolejności skryptów może uszkodzić tę ścieżkę. W konsoli komunikat „Tryb uproszczony” oznacza, że nie udało się utworzyć renderera WebGL.
+- Tryb uproszczony rysuje jednorożca z listy w liteModel (unicorn.js), a nogi z dzieci grup legs (kopytko rozpoznaje po geometrii cyl). Po zmianie kształtu modelu popraw tę listę.
+- unicorn.js nie może wywoływać rnd(), bo to ziarno układu świata. Nazwy globalne w unicorn.js i game.js nie mogą się powtarzać. W konsoli komunikat „Tryb uproszczony” oznacza, że nie udało się utworzyć renderera WebGL.
 - Test z katalogu projektu wymaga tylko Node.js. Uruchom go poleceniem `node tests/smoke.cjs`. Używa rzeczywistych obiektów Three.js, podstawionego renderera i symulowanych wejść. Po refaktoryzacji symboli globalnych zaktualizuj test.
 - W wersji bazowej sprawdzono w Chromium obraz WebGL i widok uproszczony. Dźwięk, płynność i opóźnienie na fizycznym telefonie lub padzie wymagają sprawdzenia. Zweryfikuj też przytrzymanie kierunku podczas skoku, odłączenie pada, pauzę po utracie fokusu i ponowną rundę.

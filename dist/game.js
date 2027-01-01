@@ -36,43 +36,8 @@ let seed=768
 function rnd(){seed=(seed*16807)%2147483647;return seed/2147483647}
 const pick=a=>a[Math.floor(rnd()*a.length)]
 const pony=group(scene),body=group(pony),legs=[],tail=group(body,0,1.04,.67)
-const white=0xfff8ef,pink=0xff70bc,berry=0x9a47d4,lilac=0xc886ff,honey=0xffbc2c
-ball(body,white,0,1,0,.49,.5,.81)
-ball(body,white,0,1.43,-.52,.38,.72,.38).rotation.x=-.25
-ball(body,white,0,1.94,-.77,.53,.55,.55)
-ball(body,0xffded8,0,1.79,-1.2,.405,.285,.35)
-for(let s of [-1,1]){
- ball(body,0x542644,s*.437,2,-1,.081,.14,.105)
- ball(body,white,s*.491,2.055,-1.02,.04,.05,.04)
- ball(body,0xba7182,s*.18,1.84,-1.51,.035,.038,.03)
- ball(body,white,s*.337,2.34,-.635,.146,.292,.11).rotation.z=-s*.32
- ball(body,0xffb5c8,s*.34,2.37,-.705,.091,.2,.05).rotation.z=-s*.32
- for(let f of [-1,1]){
- let l=group(pony,s*.267,.91,f*.46);legs.push(l)
- ball(l,white,0,-.335,0,.163,.464,.167);obj(l,cyl,honey,0,-.79,0,.171,.22,.174)
- }}
-obj(body,cone,honey,0,2.675,-.99,.141,.71,.141).rotation.x=-.29
-for(let j=0;j<3;j++)obj(body,cyl,0xffea81,0,2.47+j*.149,-.93-.045*j,.13-j*.027,.049,.13-j*.027).rotation.x=-.29
-ball(body,0x25cabb,0,1.401,-.53,.47,.16,.47)
-for(let i=0;i<2;i++)ball(body,0x0fb0b4,.4+i*.09,1.26,.04-i*.21,.119,.072,.46).rotation.x=.33
-function strand(p,col,points,r){
- let line=new T.CatmullRomCurve3(points.map(([x,y,z])=>new T.Vector3(x,y,z)))
- obj(p,new T.TubeGeometry(line,18,r,9,false),col,0,0,0,1,1,1)
- for(let q of [points.at(-1),points[0]])ball(p,col,...q,r,r,r)}
-for(let i=0;i<3;i++){
- let x=(i-1)*.142,col=[berry,pink,lilac][i]
- strand(body,col,[[x,2.35,-1.06],[x+.038,2.43,-.74],[x-.03,2.36,-.43],[x-.105,2.09,-.228],[x+.018,1.78,-.13],[x+.11,1.55,-.03],[x+.1,1.49,.18]],.127)
- strand(tail,col,[[x,0,0],[x-.058,.07,.29],[x-.128,-.08,.54],[x+.02,-.41,.84],[x+.14,-.47,1.1],[x+.225,-.36,1.23]],.121)}
-if(renderer.lite){
- for(const g of [body,tail])for(let q of g.children){
-  if(!q.isMesh)continue
-  let col='#'+q.material.color.getHexString()
-  if(q.geometry.type==='TubeGeometry'){
-   for(let point of q.geometry.parameters.path.getPoints(20))liteParts.push({group:g,center:point,r:[.133,.133],col,a:0})
-  }else liteParts.push({group:g,center:q.position,r:[Math.max(q.scale.x,q.scale.z*.84),q.geometry===cone?.39:q.scale.y],col,a:q.rotation.z})
- }
-}
-merge(tail);merge(body)
+const white=0xfff8ef
+unicornModel(pony,body,tail,legs,renderer.lite)
 const shadowMat=new T.MeshBasicMaterial({color:0x714029,transparent:true,opacity:.23,depthWrite:false})
 const shadow=ball(scene,shadowMat,0,.027,0,.66,.009,1.03)
 function path(d){return 2.85*sin(d*.057)+1.2*sin(d*.112)}
@@ -130,11 +95,7 @@ if(!renderer.lite)for(let z=29;z<=610;z+=78){
  rainbowCols.forEach((col,i)=>obj(arch,new T.TorusGeometry(8.42-i*.4,.233,9,52,pi),col,path(z),0,-z,1,1,1))
  for(let s of [-1,1])for(let i=0;i<5;i++)tuft(arch,white,path(z)+s*(5.65+i*.83),i===2?1.26:.48,-z+.6,1.17,1.24,1.31)
  merge(arch)}
-const shape=new T.Shape()
-for(let i=0;i<10;i++){
- let r=i%2?.31:.57;shape[i?'lineTo':'moveTo'](sin(i*pi/5)*r,cos(i*pi/5)*r)}
-shape.closePath()
-const starGeo=new T.ExtrudeGeometry(shape,{depth:.13,bevelThickness:.062,bevelSize:.069,bevelSegments:3})
+const starGeo=starGeometry()
 const gold=new T.MeshStandardMaterial({color:0xffc406,emissive:0xff8c00,emissiveIntensity:.39,metalness:.18,roughness:.36})
 const blue=new T.MeshStandardMaterial({color:0xff6288,emissive:0xff1746,emissiveIntensity:.34})
 const collectibles=[]
@@ -145,7 +106,7 @@ function newTrail(){
  if(i>=24)lane=lanes[(Math.floor(i/3)+4)%8]
  let g=group(scene,path(d)+lane,up?2.74:1.04,-d)
  obj(g,starGeo,up?blue:gold,0,0,0,1,1,1)
- ball(g,0xfffcdd,-.114,.122,.203,.083,.086,.029)
+ ball(g,0xfffcdd,-.114,.122,.15,.07,.074,.028)
  let sh=ball(scene,shadowMat,g.position.x,.032,-d,.49,.01,.32)
  collectibles.push({d,lane,up,g,sh,got:false})}}
 newTrail()

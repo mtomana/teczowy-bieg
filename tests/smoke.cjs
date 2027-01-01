@@ -30,8 +30,11 @@ const env = {
   }},
   console, assert, pads
 }
-const game = fs.readFileSync(path.join(__dirname,'../dist/game.js'),'utf8')
-vm.runInNewContext(game + `
+const read = file => fs.readFileSync(path.join(__dirname,'../dist',file),'utf8')
+const game = read('game.js')
+vm.createContext(env)
+vm.runInContext(read('unicorn.js'), env)
+vm.runInContext(game + `
 console.log('[1/5] Model 3D i widok pionowy')
 render(0)
 assert(vertical)
