@@ -34,6 +34,7 @@ const read = file => fs.readFileSync(path.join(__dirname,'../dist',file),'utf8')
 const game = read('game.js')
 vm.createContext(env)
 vm.runInContext(read('unicorn.js'), env)
+vm.runInContext(read('world.js'), env)
 vm.runInContext(game + `
 console.log('[1/5] Model 3D i widok pionowy')
 render(0)
@@ -58,18 +59,24 @@ assert(mode==='run' && analog===-1)
 pads[0].axes[0]=0
 pads[0].buttons[0].pressed=false
 poll()
-console.log('[4/5] Koniec rundy, punkty i rekord')
-for(let i=0;i<5402 && mode==='run';i++){
+console.log('[4/5] Meta przy zamku, punkty i rekord')
+assert.equal(quality,'high')
+assert(collectibles.every(s=>s.d<500))
+let steps=0
+for(;steps<20000 && mode==='run';steps++){
   step(1/90)
-  if(i%500===0) render(.01)
+  if(steps%500===0) render(.01)
 }
+render(.01)
 assert(mode==='end' && score>0)
+assert.equal(dist,500)
+assert(Math.abs(steps/90-500/9.6)<.5)
 assert.equal(Number(localStorage.galopBest),score)
 console.log('Wynik symulacji',score)
 console.log('[5/5] Restart, premia za skok i odłączenie pada')
 t+=1
 begin()
-assert(score===0 && clock===60)
+assert(score===0 && dist===0)
 const bonus=collectibles.find(s=>s.up)
 dist=bonus.d
 lane=bonus.lane
@@ -81,5 +88,16 @@ assert.equal(score,3)
 pads.pop()
 poll()
 assert.equal(mode,'pause')
+// jakość obniża się raz, po kilku sekundach wolnego biegu, i nie zmienia rozgrywki
+mode='run'
+for(let i=0;i<200;i++) measure(1/60)
+assert.equal(quality,'high')
+sampled=sampleTime=0
+for(let i=0;i<100;i++) measure(1/30)
+assert.equal(quality,'low')
+for(let i=0;i<400;i++) measure(1/60)
+assert.equal(quality,'low')
+render(.01)
+assert.equal(score,3)
 console.log('PASS')
 `,env)
