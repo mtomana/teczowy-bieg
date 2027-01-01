@@ -10,6 +10,7 @@ Rozwijasz wyłącznie wersję 3D TPP. Właściciel chce poprawić grafikę i wra
 - Gra ma być grywalna po każdym kroku. Krok jest ukończony dopiero po testach z sekcji „Sprawdzenie każdego kroku”.
 - Wspierane środowiska: przeglądarka na komputerze, także z padem, oraz Chrome na Androidzie.
 - Gra pozostaje statyczną stroną w `dist/`, bez backendu.
+- Każdy etap to osobny PR do gałęzi `main`. Gdy Bob (implementujący agent) skończy implementację i PR jest gotowy, dodaj w nim komentarz `@codex review`.
 
 ### Docelowy styl
 
