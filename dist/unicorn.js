@@ -170,8 +170,9 @@ function skin(b,h){
 }
 
 // --- głowa: oczy, nozdrza, uśmiech, uszy, róg
+// Zwraca układy obu oczu (dla powiek) i zakresy rzęs w worku gloss.
 function face(matte,gloss,shine){
- const head=V(0,1.99,-.83),dark=C(0x3a1538)
+ const head=V(0,1.99,-.83),dark=C(0x3a1538),eyes=[]
  for(const s of [-1,1]){
   // oko: wypukła kopułka w układzie (bok, góra, przód) przyklejona do głowy
   const {p,n}=surface(head,V(s*.68,.04,-.73))
@@ -195,12 +196,14 @@ function face(matte,gloss,shine){
    const a=from+(to-from)*i/5,x=Math.cos(a)*rx*grow*o,y=Math.sin(a)*ry*grow
    return at(x,y,dome(x*.9,y*.9)+lift)})
   sweep(matte,arc(1.14,.001,.16*Math.PI,.86*Math.PI),{out:front,radius:u=>.012+.02*Math.sin(u*Math.PI),flat:.8,color:C(0xe3c6e4),seg:10,around:6})
+  const lashes=gloss.pos.length/3
   sweep(gloss,arc(1.02,.012,.08*Math.PI,.86*Math.PI),{out:front,radius:u=>.008+.01*Math.sin(u*Math.PI),color:dark,seg:10,around:5})
   for(const [a,len] of [[.16,.085],[.27,.09],[.38,.075]]){
    const ang=a*Math.PI,x=Math.cos(ang)*rx*o,y=Math.sin(ang)*ry,root=at(x,y,dome(x*.9,y*.9)+.012)
    const dir=right.clone().multiplyScalar(Math.cos(ang)*o).addScaledVector(up,Math.sin(ang)*.7)
    sweep(gloss,[root,root.clone().addScaledVector(dir,len*.6).addScaledVector(front,.022),root.clone().addScaledVector(dir,len).addScaledVector(up,len*.5).addScaledVector(front,.02)],
     {out:front,radius:u=>.014*(1-u)+.002,color:dark,seg:5,around:5})}
+  eyes.push({side:s<0?'L':'R',o,at,dome,right,up,front,rx,ry,lashes:[lashes,gloss.pos.length/3]})
   // nozdrze
   const nose=surface(V(0,1.8,-1.35),V(s*.5,.2,-.86))
   const q=new T.Quaternion().setFromUnitVectors(V(0,0,1),nose.n)
@@ -208,6 +211,33 @@ function face(matte,gloss,shine){
  }
  const mouth=[-.62,-.4,-.14,.14,.4,.62].map(x=>surface(V(0,1.78,-1.33),V(x,-.5+.42*x*x,-.8),.004).p)
  sweep(gloss,mouth,{out:(t,p)=>gradient(p),radius:u=>.004+.012*Math.sin(u*Math.PI),flat:.6,color:C(0xa8416c),seg:14,around:5})
+ return eyes
+}
+// Powieki i kreski zamkniętych oczu, każde na swojej kości. Otwarte oko: powieka zwinięta
+// w górnej krawędzi (skala 0), kreski schowane w gałce ocznej. Animacją steruje eye().
+function eyelids(matte,gloss,rig,eyes){
+ const lid=C(WHITE).lerp(C(0xd7b6e6),.1),edge=C(0xe2c6e8),dark=C(0x3a1538)
+ for(const e of eyes){
+  const {side,o,at,dome,right,up,front,rx,ry}=e
+  const turn=new T.Quaternion().setFromRotationMatrix(new T.Matrix4().makeBasis(right,up,front))
+  rig.eyeBone('lid'+side,at(0,ry*1.1,-.012),turn)
+  for(const name of ['lash','shut','glad'])rig.eyeBone(name+side,at(0,0,0),turn)
+  rebind(gloss,...e.lashes,rig.id['lash'+side])
+  let from=matte.pos.length/3
+  grid(matte,7,22,(u,a)=>{
+   const x=Math.cos(a)*u*rx*1.1,y=Math.sin(a)*u*ry*1.1
+   return [at(x,y,dome(x*.9,y*.9)+.027-(u>.99?.018:0)),lid.clone().lerp(edge,ease(.75,1,u))]})
+  bindSkin(matte,from,(x,y,z,add)=>add(rig.id['lid'+side],1))
+  // ⌣ przy mrugnięciu, ∩ przy radości; po trzy rzęsy w zewnętrznym kąciku
+  for(const [name,bend] of [['shut',1],['glad',-1]]){
+   from=gloss.pos.length/3
+   const point=(k,lift)=>{const x=k*rx*.86,y=(k*k-.55)*ry*.4*bend;return at(x,y,dome(x,y)+lift)}
+   sweep(gloss,[-1,-.6,-.2,.2,.6,1].map(k=>point(k,.044)),{out:front,radius:u=>.01+.016*Math.sin(u*Math.PI),flat:.7,color:dark,seg:12,around:5})
+   for(const [k,dx,dy] of [[.98,.055,.035],[.78,.05,-.012*bend],[.55,.03,-.04*bend]]){
+    const root=point(k*o,.044),tip=root.clone().addScaledVector(right,dx*o).addScaledVector(up,dy).addScaledVector(front,-.012)
+    sweep(gloss,[root,root.clone().lerp(tip,.5).addScaledVector(front,.008),tip],{out:front,radius:u=>.011*(1-u)+.002,color:dark,seg:4,around:5})}
+   bindSkin(gloss,from,(x,y,z,add)=>add(rig.id[name+side],1))}
+ }
 }
 function ears(matte,rig){
  const white=C(WHITE),pink=C(PINK)
@@ -254,12 +284,12 @@ function mane(hair,rig){
   return surface(from,dir,lift).p}
  // grubość kosmyka: od osi głowy i szyi na zewnątrz (tańsze niż gradient pola)
  const out=(t,p)=>V(p.x,p.y-Math.max(1.2,Math.min(2,p.y-.15)),p.z+.72)
- const chain=k=>(x,y,z,add,u)=>skinMane(rig,k,u,x,y,z,add)
+ const chain=(k,hold)=>(x,y,z,add,u)=>skinMane(rig,k,u,x,y,z,add,hold)
  const strand=(s,angle,slide,width,hex,lift)=>{
   const side=Math.sign(angle),end=on(s+slide,angle,lift+.05)
   lock(hair,[on(s-.06,-.12*side,-.03),on(s,angle*.25,lift+.02),on(s+slide*.35,angle*.65,lift+.025),on(s+slide*.7,angle*.92,lift+.03),end,
    end.clone().add(V(.04*side,-.12,.05)),end.clone().add(V(.08*side,-.15,.17)),end.clone().add(V(.11*side,-.06,.23))],
-   width,hex,out,18,chain(Math.min(3,Math.floor(s*4))))}
+   width,hex,out,18,chain(Math.min(3,Math.floor((s+slide*.7)*4)),side<0?.15:1))} // kość wg miejsca, gdzie kosmyk wisi
  // kosmyki spływają w dół i do tyłu po prawej stronie szyi; dwa kolory na każdym odcinku
  for(let i=0;i<12;i++){
   const s=.03+i*.066,hex=RAINBOW[i>>1],odd=i%2
@@ -272,7 +302,7 @@ function mane(hair,rig){
   [RAINBOW[0],.1,[p(-.02,1,.05,-.02),p(.08,1,-.36,.08),p(.3,.84,-.56,.08),p(.55,.66,-.56,.08),p(.72,.6,-.4,.1),p(.68,.72,-.34,.13)]],
   [RAINBOW[1],.09,[p(0,1,.12,-.02),p(.2,1,-.14,.1),p(.5,.86,-.3,.08),p(.78,.62,-.24,.07),p(.88,.46,-.08,.1),p(.84,.55,0,.14)]],
   [RAINBOW[5],.08,[p(.02,1,-.05,-.02),p(-.14,1,-.34,.07),p(-.36,.82,-.48,.06),p(-.56,.68,-.38,.07),p(-.66,.72,-.22,.11)]],
- ])lock(hair,path,w,hex,out,13,chain(4))
+ ])lock(hair,path,w,hex,out,13,chain(4,path[path.length-1].x<0?.15:1))
 }
 // oś ogona we współrzędnych względem jego nasady TAIL_OFFSET
 const tailAxis=()=>new T.CatmullRomCurve3([V(0,.13,-.05),V(0,.36,.23),V(0,.29,.52),V(0,0,.69),V(0,-.31,.75),V(0,-.5,.92),V(0,-.43,1.08)])
@@ -355,8 +385,9 @@ function unicornModel(pony,body,tail,legs,lite){
  const onSkin=(b,from)=>bindSkin(b,from,(x,y,z,add)=>skinBody(rig,x,y,z,add))
  skin(matte,.052);onSkin(matte,0);ears(matte,rig)
  let from=count(matte);scarf(matte);onSkin(matte,from)
- from=count(matte);face(matte,gloss,shine);horn(gloss)
+ from=count(matte);const eyes=face(matte,gloss,shine);horn(gloss)
  rigid(matte,from,'head');rigid(gloss,0,'head');rigid(shine,0,'head')
+ eyelids(matte,gloss,rig,eyes)
  mane(hair,rig);tailLocks(hair,rig)
  for(let i=0;i<4;i++)rigid(gloss,hoof(gloss,i<2?-.267:.267,i%2?.46:-.46),'hoof'+i)
  skinnedMesh(rig,matte,std(.72));skinnedMesh(rig,hair,std(.5));skinnedMesh(rig,gloss,std(.22))

@@ -1,6 +1,6 @@
 # Gwiezdna Dolina · Skok po tęczę 3D
 
-Jednoosobowa gra przeglądarkowa z kamerą za jednorożcem. Jednorożec biegnie 500 metrów przez bajkową dolinę do zamku. Nie ma limitu czasu ani przegranej. Gracz skręca na boki i skacze. Złota gwiazdka daje 1 punkt, różowa wymaga skoku i daje 3 punkty. Rekord jest zapisywany lokalnie w przeglądarce.
+Jednoosobowa gra przeglądarkowa z kamerą za jednorożcem. Jednorożec biegnie 500 metrów przez bajkową dolinę do zamku. Na mecie hamuje, obraca się do gracza i świętuje; przycisk „Jeszcze raz” pojawia się po 3 sekundach, żeby przypadkowe stuknięcie nie przerwało zabawy. Nie ma limitu czasu ani przegranej. Gracz skręca na boki i skacze. Złota gwiazdka daje 1 punkt, różowa wymaga skoku i daje 3 punkty. Rekord jest zapisywany lokalnie w przeglądarce.
 
 Na słabszym telefonie gra po kilku sekundach biegu sama upraszcza grafikę (rozgrywka się nie zmienia). Do testów można wymusić poziom, dopisując do adresu `?quality=low` albo `?quality=high`.
 

@@ -72,7 +72,8 @@ function glitter(p){
  m.userData={x:sin(i*2.4)*3.3,y:rnd()*5+1,z:cos(i*2.4)*3.3,t:.54}
  }}
 let mode='home',score=0,dist=0,lane=0,vel=0,air=0,vy=0,t=0,record=0,again=0,combo=0,coast=0
-const COAST=11 // tyle metrów jednorożec wybiega za linię mety
+const COAST=9.6*PARTY.stop/2 // droga hamowania za metą
+let fin=0,hang=0,fall=0 // sekundy od mety; wysokość i prędkość dokańczanego skoku (tylko wygląd)
 let keys={},joy=0,finger=null,device='',touchMode=matchMedia('(pointer:coarse)').matches||navigator.maxTouchPoints>0
 if(innerWidth<540&&innerHeight>innerWidth)touchMode=true;let muted=false,audio,vertical=false,pad=null,oldA=false,oldPause=false,analog=0
 try{record=Number(localStorage.galopBest)||0}catch{}
@@ -111,9 +112,9 @@ function ui(){
  $('logo').hidden=!home;$('card').hidden=home||playing
  $('action').textContent=home?'Graj':end?'Jeszcze raz':'Wznów'
  $('heading').textContent=end?'Brawo! Zamek!':'Pauza'
+ $('go').hidden=end&&t<again // „Jeszcze raz” pojawia się dopiero, gdy działa
  $('stats').textContent='Wynik: '+score+'   •   '+(end?'Rekord: '+record:'Do zamku: '+Math.ceil(FINISH-dist)+' m')
- // na mecie karta nie zasłania zamku ani jednorożca
- $('card').style.top=end&&vertical?'20%':'';$('card').style.left=end&&!vertical?'max(210px,18%)':''
+ $('card').className=end?'end':'' // na mecie karta nie zasłania zamku ani jednorożca
  $('touch').hidden=!playing||!touchMode
  $('full').hidden=!document.fullscreenEnabled||vertical&&playing
  $('help').hidden=end // na mecie miejsce jest dla zamku i jednorożca
@@ -127,7 +128,7 @@ function begin(){
  if(air<.01&&vy<=0){vy=9.7;fx(313,.24)}
  return}
  if(mode!=='pause'){
- score=dist=lane=air=vy=vel=combo=coast=0
+ score=dist=lane=air=vy=vel=combo=coast=fin=hang=fall=0
  for(let s of collectibles)s.got=false
  for(let s of sparks)s.visible=false
  console.info('Start rundy 3D')}
@@ -183,16 +184,23 @@ function step(dt){
  s.got=true;score+=s.up?3:1;glitter(s.g.position);fx(s.up?936:724)
  if(s.up){$('msg').textContent='+3';combo=t+.55}}
  if(t>combo)$('msg').textContent=''
- if(dist>=FINISH){ // meta: jednorożec staje prosto przy bramie
- dist=FINISH;air=vy=vel=0;mode='end';again=t+.5;record=max(record,score);try{localStorage.galopBest=record}catch{}fx(414,.47);ui()}
+ if(dist>=FINISH){ // meta: hamowanie, obrót do gracza i świętowanie; restart dopiero po 3 s
+ dist=FINISH;hang=air;fall=vy;air=vy=vel=0;mode='end';fin=0;again=t+3;record=max(record,score);try{localStorage.galopBest=record}catch{}fx(414,.47);ui()}
 }
 function render(dt){
- const home=mode==='home'
- if(mode==='end')coast=min(COAST,coast+dt*9.6*(1-coast/(COAST+2)))
- const at=dist+coast,x=path(at)+lane,settle=coast/COAST
- pony.position.set(x,air,-at);pony.rotation.y=home?-2.34+sin(t*.72)*.08:-yaw(at)-vel*.046
- shadow.position.set(x,.023,-at);shadow.scale.x=.69-air*.09
- animatePony(dt,mode,at,air,vy,vel,settle,t)
+ const home=mode==='home',end=mode==='end'
+ if(end){
+  fin+=dt
+  const u=min(fin,PARTY.stop);coast=9.6*u*(1-u/(2*PARTY.stop))
+  if(hang>0){fall-=23*dt;hang=max(0,hang+fall*dt);if(!hang)fall=0}else fall=0
+  if($('go').hidden&&t>=again)$('go').hidden=false}
+ const at=dist+coast,x=path(at)+lane,high=end?hang:air
+ // na mecie obrót o pół koła: pyszczkiem do kamery, lekko bokiem
+ const turned=end?ease(PARTY.turn[0],PARTY.turn[1],fin):0
+ pony.position.set(x,high,-at)
+ pony.rotation.y=home?-2.34+sin(t*.72)*.08:(-yaw(at)-vel*.046)*(1-turned)+(pi+.36)*turned
+ shadow.position.set(x,.023,-at);shadow.scale.x=.69-high*.09
+ animatePony(dt,mode,at,high,end?fall:vy,vel,fin)
  for(let s of collectibles){
  let near=s.d-at
  s.g.visible=s.sh.visible=!s.got&&near>-1.2&&near<69
@@ -202,10 +210,12 @@ function render(dt){
  let back=home?(vertical?7.3:7.45):(vertical?9.3:8.6)
  let cx=path(at-back)+lane*(vertical?.68:.88),cy=home?2.85:(vertical?6.6:5.95)+air*.2
  let lx=path(at+4)+lane*.62,ly=home?(vertical?1.26:.9):1.26+air*.12,lz=-at-4
- if(settle){ // na mecie kamera łagodnie schodzi i patrzy na zamek
-  const k=settle*settle*(3-2*settle),mix=(a,b)=>a+(b-a)*k
-  cy=mix(cy,vertical?4.5:4.8);lx=mix(lx,path(FINISH+42));ly=mix(ly,vertical?5.2:-.4);lz=mix(lz,-at+back-40)}
- camera.position.set(cx,cy,-at+back)
+ let cz=-at+back
+ if(end){ // kamera zjeżdża nisko i blisko; za jednorożcem widać zamek
+  const k=ease(PARTY.camera[0],PARTY.camera[1],fin),mix=(a,b)=>a+(b-a)*k,eyeLevel=vertical?2.4:1.85
+  cx=mix(cx,x);cy=mix(cy,eyeLevel);cz=mix(cz,-at+(vertical?5.9:5.6))
+  lx=mix(lx,x);ly=mix(ly,eyeLevel);lz=mix(lz,-at-2)}
+ camera.position.set(cx,cy,cz)
  camera.lookAt(lx,ly,lz)
  $('points').textContent=score
  world?.update(at,dt,camera)
