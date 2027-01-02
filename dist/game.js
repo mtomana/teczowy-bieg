@@ -1,14 +1,13 @@
 'use strict'
 const $=id=>document.getElementById(id),T=THREE,pi=Math.PI,{sin,cos,abs,min,max}=Math
 let renderer
-let liteParts=[]
 try{renderer=new T.WebGLRenderer({canvas:$('world'),antialias:true,alpha:true,powerPreference:'high-performance'})}catch(err){console.warn('Tryb uproszczony');renderer=lite($('world'),T)}
 const scene=new T.Scene(),camera=new T.PerspectiveCamera(54,1,.08,170)
 scene.fog=new T.Fog(0xc3ebff,30,87)
 scene.add(new T.HemisphereLight(0xfffaff,0xffddb5,1.96))
 const light=new T.DirectionalLight(0xfff2d6,2.1);light.position.set(-6,10,5);scene.add(light)
 const group=(parent,x=0,y=0,z=0)=>{let g=new T.Group();parent.add(g);g.position.set(x,y,z);return g}
-const mats=new Map(),sphere=new T.SphereGeometry(1,14,10),bush=new T.SphereGeometry(1,9,7),cyl=new T.CylinderGeometry(.8,1,1,10)
+const mats=new Map(),sphere=new T.SphereGeometry(1,14,10),bush=new T.SphereGeometry(1,9,7)
 function material(col){if(!mats.has(col))mats.set(col,new T.MeshStandardMaterial({color:col,roughness:.82}));return mats.get(col)}
 function obj(p,geo,col,x,y,z,w,h,d){
  const m=new T.Mesh(geo,col.isMaterial?col:material(col));m.position.set(x,y,z);m.scale.set(w,h,d);p.add(m);return m}
@@ -34,11 +33,11 @@ function merge(g){
 const paint=new T.MeshLambertMaterial({vertexColors:true})
 let seed=768
 function rnd(){seed=(seed*16807)%2147483647;return seed/2147483647}
-const pony=group(scene),body=group(pony),legs=[],tail=group(body,0,1.04,.67)
+const pony=group(scene)
 const white=0xfff8ef
-const animatePony=ponyAnimator(unicornModel(pony,body,tail,legs,renderer.lite),body,tail,legs)
+const horse=unicornModel(pony,renderer.lite),animatePony=ponyAnimator(horse)
 const shadowMat=new T.MeshBasicMaterial({color:0x714029,transparent:true,opacity:.23,depthWrite:false})
-const shadow=ball(scene,shadowMat,0,.027,0,.66,.009,1.03)
+const shadow=ball(scene,shadowMat,0,.027,0,.5,.009,1.22)
 function path(d){return 2.85*sin(d*.057)+1.2*sin(d*.112)}
 function yaw(d){return Math.atan((path(d+1)-path(d-1))*.5)}
 const world=renderer.lite?null:buildWorld(scene)
@@ -89,7 +88,7 @@ const forced=/[?&]quality=(low|high)\b/.exec(globalThis.location?.search||'')?.[
 var quality='high'
 let sampled=0,sampleTime=0,warmup=.6
 function setQuality(value){
- quality=value;world?.setQuality(value)
+ quality=value;world?.setQuality(value);horse.setQuality(value)
  scene.fog.near=value==='low'?26:30;scene.fog.far=value==='low'?68:87
  resize()
  console.info('Jakość',value)}
@@ -195,11 +194,11 @@ function render(dt){
   if(hang>0){fall-=23*dt;hang=max(0,hang+fall*dt);if(!hang)fall=0}else fall=0
   if($('go').hidden&&t>=again)$('go').hidden=false}
  const at=dist+coast,x=path(at)+lane,high=end?hang:air
- // na mecie obrót o pół koła: pyszczkiem do kamery, lekko bokiem
+ // w menu i na mecie koń stoi do gracza skosem, lewym bokiem: po tej stronie opada grzywa
  const turned=end?ease(PARTY.turn[0],PARTY.turn[1],fin):0
  pony.position.set(x,high,-at)
- pony.rotation.y=home?-2.34+sin(t*.72)*.08:(-yaw(at)-vel*.046)*(1-turned)+(pi+.36)*turned
- shadow.position.set(x,.023,-at);shadow.scale.x=.69-high*.09
+ pony.rotation.y=home?2.28+sin(t*.72)*.08:(-yaw(at)-vel*.046)*(1-turned)+(pi-.72)*turned
+ shadow.position.set(x,.023,-at);shadow.scale.x=.5-high*.07;shadow.rotation.y=pony.rotation.y
  animatePony(dt,mode,at,high,end?fall:vy,vel,fin)
  for(let s of collectibles){
  let near=s.d-at
@@ -207,14 +206,16 @@ function render(dt){
  if(s.g.visible){s.g.rotation.y=.41*sin(3*t+s.d);s.g.position.y=(s.up?2.74:1.04)+sin(t*3+s.d)*.115}}
  for(let m of sparks)if(m.visible){
  let u=m.userData;u.t-=dt;m.visible=u.t>0;m.position.x+=u.x*dt;m.position.y+=u.y*dt;u.y-=11*dt;m.position.z+=u.z*dt;m.scale.setScalar(max(0,u.t*.19))}
- let back=home?(vertical?7.3:7.45):(vertical?9.3:8.6)
+ // na niskim ekranie przycisk zasłaniałby w menu nogi konia: kadr się oddala i patrzy niżej
+ const low=home&&innerHeight<700
+ let back=home?(low?8.6:vertical?7.3:7.45):(vertical?8.6:7.9)
  let cx=path(at-back)+lane*(vertical?.68:.88),cy=home?2.85:(vertical?6.6:5.95)+air*.2
- let lx=path(at+4)+lane*.62,ly=home?(vertical?1.26:.9):1.26+air*.12,lz=-at-4
+ let lx=path(at+4)+lane*.62,ly=home?(low?.25:vertical?1.26:.9):1.26+air*.12,lz=-at-4
  let cz=-at+back
  if(end){ // kamera zjeżdża nisko i blisko; za jednorożcem widać zamek
   const k=ease(PARTY.camera[0],PARTY.camera[1],fin),mix=(a,b)=>a+(b-a)*k,eyeLevel=vertical?2.4:1.85
-  cx=mix(cx,x);cy=mix(cy,eyeLevel);cz=mix(cz,-at+(vertical?5.9:5.6))
-  lx=mix(lx,x);ly=mix(ly,eyeLevel);lz=mix(lz,-at-2)}
+  cx=mix(cx,x-.2);cy=mix(cy,eyeLevel);cz=mix(cz,-at+(vertical?5.9:5.6))
+  lx=mix(lx,x-.2);ly=mix(ly,vertical?eyeLevel:eyeLevel-.45);lz=mix(lz,-at-2)}
  camera.position.set(cx,cy,cz)
  camera.lookAt(lx,ly,lz)
  $('points').textContent=score

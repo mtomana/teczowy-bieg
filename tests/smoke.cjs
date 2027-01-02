@@ -28,11 +28,12 @@ const env = {
     style:{}, getAttribute:stub, setPointerCapture:stub,
     getBoundingClientRect: () => ({left:0, width:140})
   }},
-  console, assert, pads
+  console, assert, pads, atob
 }
 const read = file => fs.readFileSync(path.join(__dirname,'../dist',file),'utf8')
 const game = read('game.js')
 vm.createContext(env)
+vm.runInContext(read('horse-data.js'), env)
 vm.runInContext(read('unicorn.js'), env)
 vm.runInContext(read('animation.js'), env)
 vm.runInContext(read('world.js'), env)
@@ -123,28 +124,32 @@ console.log('Meta: hamowanie, obrót do gracza, świętowanie i blokada restartu
 for(const dt of [1/60,.5]){
   mode='home';begin();dist=499;for(let i=0;i<20;i++){step(1/90);render(1/90)}
   assert.equal(mode,'end')
-  let turned=0
-  for(let s=0;s<6;s+=dt){t+=dt;render(dt);if(s<3)turned=Math.max(turned,pony.rotation.y)
+  let turned=false
+  for(let s=0;s<6;s+=dt){t+=dt;render(dt)
+    // przód konia (oś -z) skierowany do kamery
+    if(s<3){const face=new T.Vector3(0,0,-1).applyQuaternion(pony.quaternion),eye=camera.position.clone().sub(pony.position)
+      face.y=eye.y=0;turned||=face.normalize().dot(eye.normalize())>.6}
     assert(pony.matrixWorld.elements.every(Number.isFinite))
     // sprężyny grzywy i ogona nie wybuchają także przy bardzo długich klatkach
     for(const b of pony.children.find(m=>m.isSkinnedMesh).skeleton.bones)
       assert([...b.position.toArray(),...b.quaternion.toArray(),...b.scale.toArray()].every(Number.isFinite))}
-  assert(turned>3,'jednorożec obraca się do gracza w ciągu 3 s')
+  assert(turned,'jednorożec obraca się do gracza w ciągu 3 s')
   assert(Math.abs(dist+coast-500-COAST)<1e-6,'zatrzymuje się za metą')
   camera.updateMatrixWorld();pony.updateMatrixWorld(true)
   const bones=pony.children.find(m=>m.isSkinnedMesh).skeleton.bones
-  const face=bones.find(b=>b.name==='head').getWorldPosition(new T.Vector3()).project(camera)
+  const face=bones.find(b=>b.name==='Head').getWorldPosition(new T.Vector3()).project(camera)
   assert(Math.abs(face.x)<.4 && face.y>-.5 && face.y<.5,'pyszczek w środku kadru')
   assert(!$('go').hidden)
   begin();assert.equal(mode,'run')
 }
 console.log('Animacja: kopyta nad drogą, brak poślizgu, skok i pauza')
 const skins=pony.children.filter(m=>m.isSkinnedMesh)
-assert.equal(skins.length,4)
+assert.equal(skins.length,6)
+assert(skins.reduce((n,m)=>n+m.geometry.index.count/3,0)<=40000,'koń ma najwyżej 40 tys. trójkątów')
 const bones=skins[0].skeleton.bones,point=new T.Vector3
-const hooves=[0,1,2,3].map(i=>skins.flatMap(mesh=>{
+const hooves=['Front_Hoof_L','Hind_Hoof_L','Front_Hoof_R','Hind_Hoof_R'].map(name=>skins.flatMap(mesh=>{
   const {skinIndex,skinWeight,position}=mesh.geometry.attributes,out=[]
-  for(let k=0;k<position.count;k++)if(bones[skinIndex.getX(k)].name==='hoof'+i&&skinWeight.getX(k)>.99)out.push([mesh,k])
+  for(let k=0;k<position.count;k++)if(bones[skinIndex.getX(k)].name===name&&skinWeight.getX(k)>.99)out.push([mesh,k])
   return out}))
 assert(hooves.every(h=>h.length>100))
 // najniższy punkt każdego kopyta i środek jego podeszwy, już po skinningu
@@ -179,7 +184,7 @@ assert(apex>1.8&&air===0,'skok i lądowanie')
 const held=pose();pause();for(let i=0;i<20;i++){t+=.5;render(0)}
 assert.deepEqual(pose(),held,'pauza zamraża pozę')
 // mruganie: w ciągu kilku sekund oko się zamyka i znów otwiera
-begin();mode='home';const lid=bones.find(b=>b.name==='lidL')
+begin();mode='home';const lid=bones.find(b=>b.name==='Lid_L')
 let closed=0,open=0
 for(let i=0;i<600;i++){render(1/60);if(lid.scale.y>.8)closed++;if(lid.scale.y<.05)open++}
 assert(closed>0&&open>400,'mruganie')

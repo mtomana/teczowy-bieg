@@ -1,241 +1,187 @@
 'use strict'
-// Szkielet, wagi skóry i animacja jednorożca. Wszystko jest wyłącznie wyglądem:
-// fizyka, punktacja i sterowanie zostają w game.js. Bez rnd() i bez alokacji w pętli gry.
-// Korzysta z globalnych T (game.js) oraz V, ease, clamp01 i tailAxis (unicorn.js) w chwili wywołania.
+// Animacja konia-jednorożca. Wszystko jest wyłącznie wyglądem: fizyka, punktacja i sterowanie
+// zostają w game.js. Bez rnd() i bez alokacji w pętli gry.
+// Galop, kłus i wspięcie pochodzą z klipów modelu (horse-data.js); nogi poprawia IK, żeby kopyto
+// w podporze stało na drodze. Korzysta z HORSE_DATA, unpack, tailAxis i ease (unicorn.js)
+// w chwili wywołania.
 
-// --- chód ---
-const STRIDE=9.6/2.8          // długość foulee w metrach (2,8 kroku na sekundę)
-const DUTY=.2                 // część cyklu, w której kopyto stoi na ziemi
-const FOOTFALL=[.42,0,.54,.12] // przyłożenie kopyta: LP, LT, PP, PT (lewa/prawa, przód/tył)
-const LANDING=.425            // faza cyklu zaraz po lądowaniu: pierwsze dotyka lewe przednie
-// nogi w pozycji wiązania, kolejność jak w FOOTFALL
-const HIP_Y=1.02,KNEE_Y=.62,FETLOCK_Y=.27,HOOF_Y=.18,LEG_X=.267,LEG_Z=.46
-const KNEE_Z=[-.015,.04]      // przód: kolano lekko w przód, tył: staw skokowy w tył
-// przekrój kopytka [promień, wysokość nad podeszwą]; z niego wynika, o ile unieść przechylone kopyto
-const HOOF_PROFILE=[[0,.23],[.1,.225],[.135,.205],[.14,.15],[.154,.07],[.165,.028],[.15,.007],[.1,0],[0,0]]
-const TAIL_U=[0,.2,.4,.6,.8,1],TAIL_OFFSET=[0,1.04,.67]
-// kłus po mecie: długość kroku, czas podparcia i pary po przekątnej
-const TROT=2,TROT_DUTY=.3,TROT_FALL=[0,.5,.5,0]
+const STRIDE=4.4              // metry na jeden cykl galopu (przy 9,6 m/s około 2,2 kroku na sekundę)
+const TROT=2.4                // metry na cykl kłusa
+const LANDING=.44             // faza galopu zaraz po lądowaniu: pierwsze dotyka prawe przednie
 // po mecie, w sekundach: hamowanie do stania, podskok z obrotem do gracza, najazd kamery,
-// wspięcie, podskoki w pętli. Z tej osi korzysta też game.js (droga, obrót, kamera).
-const PARTY={stop:1.1,turn:[.95,1.55],camera:[.45,1.6],rear:[1.55,2.4],hop:[2.4,2.85],loop:3.3,period:2.6}
-// pasma grzywy: kość nadrzędna, nasada i koniec; ostatnie to grzywka
-const MANE=[['head',[0,2.44,-.72],[.28,2.26,-.62]],['head',[0,2.27,-.44],[.3,2.04,-.34]],
- ['neck2',[0,1.84,-.38],[.3,1.62,-.27]],['neck1',[0,1.6,-.3],[.28,1.38,-.16]],['head',[0,2.44,-.92],[.3,2.36,-1.06]]]
+// wspięcie, potem spokojna radość. Z tej osi korzysta też game.js (droga, obrót, kamera).
+const PARTY={stop:1.1,turn:[.9,1.5],camera:[.45,1.6],rear:[1.5,3],loop:3.3,period:3.2}
 
-function ponyRig(pony){
- const bones=[],id={},at=[]
- function bone(name,parent,x,y,z){
-  const b=new T.Bone(),p=parent===null?null:id[parent],base=p===null?{x:0,y:0,z:0}:at[p]
-  b.name=name;b.position.set(x-base.x,y-base.y,z-base.z);(p===null?pony:bones[p]).add(b)
-  id[name]=bones.length;bones.push(b);at.push(V(x,y,z));return b
- }
- bone('hips',null,0,1.05,0);bone('pelvis','hips',0,1.08,.3);bone('chest','hips',0,1.1,-.3)
- bone('neck1','chest',0,1.28,-.5);bone('neck2','neck1',0,1.54,-.66);bone('head','neck2',0,1.78,-.72)
- bone('earL','head',-.27,2.3,-.72);bone('earR','head',.27,2.3,-.72)
- for(let i=0;i<4;i++){
-  const x=i<2?-LEG_X:LEG_X,hind=i%2,z=hind?LEG_Z:-LEG_Z
-  bone('upper'+i,null,x,HIP_Y,z);bone('lower'+i,'upper'+i,x,KNEE_Y,z+KNEE_Z[hind])
-  bone('pastern'+i,'lower'+i,x,FETLOCK_Y,z);bone('hoof'+i,'pastern'+i,x,HOOF_Y,z)}
- const curve=tailAxis(),joints=TAIL_U.map(u=>curve.getPoint(u).add(V(...TAIL_OFFSET)))
- for(let i=0;i<5;i++)bone('tail'+i,i?'tail'+(i-1):'pelvis',...joints[i].toArray())
- MANE.forEach(([parent,a,b],k)=>{bone('maneA'+k,parent,...a);bone('maneB'+k,'maneA'+k,...b)})
- // kość przyklejona do głowy w układzie oka (bok, góra, przód); do powiek i kresek
- function eyeBone(name,point,turn){bone(name,'head',point.x,point.y,point.z).quaternion.copy(turn)}
- return {bones,id,at,joints,pony,eyeBone,meshes:[],skeleton:null}
-}
-
-// --- wagi skóry (liczone raz) ---
-// worek dostaje si/sw: po 4 kości i wagi na wierzchołek. weigh(x,y,z,dodaj,numer) opisuje wpływy.
-function bindSkin(b,from,weigh){
- b.si??=[];b.sw??=[]
- const ids=[],ws=[]
- const add=(i,w)=>{
-  if(!(w>1e-4))return
-  const k=ids.indexOf(i)
-  if(k<0){ids.push(i);ws.push(w)}else ws[k]+=w}
- for(let k=from;k<b.pos.length/3;k++){
-  ids.length=ws.length=0
-  weigh(b.pos[k*3],b.pos[k*3+1],b.pos[k*3+2],add,k-from)
-  while(ids.length>4){const m=ws.indexOf(Math.min(...ws));ids.splice(m,1);ws.splice(m,1)}
-  let sum=0;for(const w of ws)sum+=w
-  for(let j=0;j<4;j++){b.si[k*4+j]=ids[j]||0;b.sw[k*4+j]=sum?(ws[j]||0)/sum:0}}
-}
-// przypięcie na sztywno wybranego zakresu wierzchołków do jednej kości
-function rebind(b,from,to,bone){
- for(let k=from;k<to;k++)for(let j=0;j<4;j++){b.si[k*4+j]=j?0:bone;b.sw[k*4+j]=j?0:1}
-}
-// skóra: nogi, potem tułów, szyja i głowa
-function skinBody(rig,x,y,z,add,scale=1){
- const {id}=rig,ax=Math.abs(x),front=z<0,i=(x<0?0:2)+(front?0:1),lz=front?-LEG_Z:LEG_Z
- // noga przechodzi w tułów szerokim, płynnym pasem, więc przy biodrze nie ma szwu
- let leg=ease(1.14,.66,y)*ease(.42,.2,Math.hypot(ax-LEG_X,(z-lz)*.9))*ease(0,.15,ax)
- leg=Math.max(leg,ease(.55,.45,y))*scale
- if(leg>0){
-  const a=ease(KNEE_Y-.09,KNEE_Y+.09,y),b=ease(FETLOCK_Y-.05,FETLOCK_Y+.07,y),c=ease(.16,.24,y)
-  add(id['upper'+i],leg*a);add(id['lower'+i],leg*(1-a)*b)
-  add(id['pastern'+i],leg*(1-a)*(1-b)*c);add(id['hoof'+i],leg*(1-a)*(1-b)*(1-c))}
- const body=scale-leg
- if(body<=0)return
- const u=(y-1.22)*.894-(z+.42)*.447            // odległość wzdłuż szyi
- const neck=ease(-.06,.3,u)*ease(1.05,1.32,y),head=ease(.56,.74,u),mid=ease(.2,.42,u)
- add(id.head,body*neck*head);add(id.neck2,body*neck*(1-head)*mid);add(id.neck1,body*neck*(1-head)*(1-mid))
- const trunk=body*(1-neck),rear=ease(-.08,.42,z),chest=ease(.12,-.38,z)
- add(id.pelvis,trunk*rear);add(id.chest,trunk*chest);add(id.hips,trunk*Math.max(0,1-rear-chest))
-}
-// kosmyk grzywy: nasada trzyma się skóry, dalej przejmują go dwie kości pasma
-// hold<1: kosmyk po lewej stronie prawie trzyma się skóry, bo wychylenie „na zewnątrz” dla prawej
-// strony wpychałoby go w szyję
-function skinMane(rig,chain,u,x,y,z,add,hold=1){
- const a=ease(.12,.45,u)*hold,b=ease(.48,.82,u)
- if(a<1)skinBody(rig,x,y,z,add,1-a)
- add(rig.id['maneA'+chain],a*(1-b));add(rig.id['maneB'+chain],a*b)
-}
-// kosmyk ogona: v to położenie wzdłuż osi ogona
-function skinTail(rig,v,add){
- const root=ease(.1,0,v)
- add(rig.id.pelvis,root*.5)
- for(let i=0;i<5;i++){
-  const from=i?ease(TAIL_U[i]-.08,TAIL_U[i]+.08,v):1,to=i<4?ease(TAIL_U[i+1]-.08,TAIL_U[i+1]+.08,v):0
-  add(rig.id['tail'+i],(from-to)*(i?1:1-root*.5))}
-}
-// siatka ze szkieletem; wszystkie siatki kuca dzielą jeden Skeleton
-function skinnedMesh(rig,b,material){
- const g=new T.BufferGeometry(),n=b.pos.length/3
- if(b.sw.length!==n*4||b.sw.includes(undefined))throw new Error('wierzchołki bez wag')
- g.setAttribute('position',new T.Float32BufferAttribute(b.pos,3))
- g.setAttribute('normal',new T.Float32BufferAttribute(b.norm,3))
- g.setAttribute('color',new T.Float32BufferAttribute(b.col,3))
- g.setAttribute('skinIndex',new T.Uint16BufferAttribute(b.si,4))
- g.setAttribute('skinWeight',new T.Float32BufferAttribute(b.sw,4))
- g.setIndex(b.idx)
- const mesh=new T.SkinnedMesh(g,material)
- mesh.frustumCulled=false // kucyk jest zawsze w kadrze, a poza siatki zmienia się co klatkę
- rig.pony.add(mesh);rig.meshes.push(mesh)
- if(!rig.skeleton){rig.pony.updateMatrixWorld(true);rig.skeleton=new T.Skeleton(rig.bones)}
- mesh.bind(rig.skeleton,new T.Matrix4())
- return mesh
-}
-
-// --- animacja ---
-// rig===null w trybie uproszczonym: wtedy ruszają się tylko grupy body, tail i legs.
 // Zwraca funkcję wywoływaną co klatkę; stan i bufory powstają raz. Wszystkie zegary liczone
 // są z dt, więc pauza (dt = 0) zamraża pozę.
-function ponyAnimator(rig,body,tail,legs){
- const PI=Math.PI,TAU=PI*2,{sin,cos,min,max,atan2,acos,hypot,abs,exp,floor,ceil,sqrt,cbrt}=Math
+function ponyAnimator(rig){
+ const PI=Math.PI,TAU=PI*2,{sin,cos,min,max,atan2,acos,hypot,abs,floor,ceil,sqrt,cbrt,exp}=Math
  const lerp=(a,b,t)=>a+(b-a)*t,frac=x=>x-floor(x),clamp=(x,a,b)=>x<a?a:x>b?b:x
  const bump=(a,b,x,r)=>ease(a,a+r,x)*(1-ease(b-r,b,x)) // okno z miękkimi brzegami
+ const wrap=a=>a>PI?a-TAU:a<-PI?a+TAU:a
+ const data=HORSE_DATA,B=name=>rig.bones[rig.id[name]]
  // własne losowanie: rnd() to ziarno świata
  let seed=4093
  const chance=()=>(seed=seed*16807%2147483647)/2147483647
+
+ // --- nogi: kolejność lewa przednia, lewa tylna, prawa przednia, prawa tylna ---
+ const NAMES=['Front_%_L','Hind_%_L','Front_%_R','Hind_%_R']
+ const LEGS=NAMES.map((name,i)=>{
+  const [upper,lower,cannon,hoof]=['Upper','Lower','Cannon','Hoof'].map(s=>B(name.replace('%',s)))
+  const o=upper.position.clone(),o1=lower.position.clone(),o2=cannon.position.clone(),o3=hoof.position.clone()
+  const joint=rig.at[rig.id[hoof.name]]
+  return {upper,lower,cannon,hoof,o,o1,o2,o3,front:i%2===0,x:joint.x,z:joint.z,y:0,side:i%2?1:-1,
+   a:hypot(o1.y,o1.z),bind:atan2(o1.z,o1.y),shape:data.hoofShape[i%2]}})
+ const body={Hips:B('Hips'),Spine:B('Spine'),Chest:B('Chest')}
+ const rest={root:B('Root').position.clone(),hips:body.Hips.position.clone(),spine:body.Spine.position.clone(),chest:body.Chest.position.clone()}
+ // najniższe położenie stawu pęcinowego nad drogą przy kopycie pochylonym o kąt a
+ function need(leg,a){
+  const c=cos(a),s=sin(a),shape=leg.shape;let lift=0
+  for(let i=0;i<shape.length;i++){const h=-(shape[i][0]*c-shape[i][1]*s);if(h>lift)lift=h}
+  return lift
+ }
+ for(const leg of LEGS)leg.y=need(leg,0)
+
+ // --- klipy: kolumny 0 i 1 to przesunięcie tułowia (y, z), dalej kąty kości ---
+ const T_=data.tracks,column=name=>2+T_.indexOf(name),COLUMNS=2+T_.length
+ const decode=clip=>{
+  const raw=unpack(clip.data,Int16Array),values=new Float32Array(raw.length)
+  for(let i=0;i<raw.length;i++)values[i]=raw[i]/8000
+  return {samples:clip.samples,values}}
+ const CLIPS={gallop:decode(data.clips.gallop),trot:decode(data.clips.trot),rear:decode(data.clips.rear)}
+ const row=new Float32Array(COLUMNS)
+ // próbka klipu w fazie u (0..1); loop zawija, inaczej przycina do końców
+ function read(clip,u,loop){
+  const n=clip.samples,x=loop?frac(u)*n:clamp(u,0,1)*(n-1),i=floor(x),t=x-i,a=i%n*COLUMNS,b=(loop?(i+1)%n:min(n-1,i+1))*COLUMNS
+  for(let k=0;k<COLUMNS;k++){const p=clip.values[a+k],q=clip.values[b+k];row[k]=p+(k>1?wrap(q-p):q-p)*t}
+  return row
+ }
+ // poza: tułów [0..10] i dla każdej nogi [z, y stawu pęcinowego, zgięcie, pochylenie kopyta]
+ const BODY={rootY:0,rootZ:1,hips:2,spine:3,chest:4,neck1:5,neck2:6,neck3:7,head:8,jaw:9,ear:10},BODY_N=11
+ const BODY_COLUMNS=[0,1,...['Hips','Spine','Chest','Neck1','Neck2','Neck3','Head','Jaw','Ear_L'].map(column)]
+ const LEG_COLUMNS=NAMES.map(name=>['Upper','Lower','Cannon','Hoof'].map(s=>column(name.replace('%',s))))
+ const newPose=()=>new Float32Array(BODY_N+16)
+ // kinematyka nóg w płaszczyźnie (y, z): z kątów klipu na położenie stawu pęcinowego
+ const joint0={y:0,z:0,angle:0}
+ function legRoot(leg,ry,rz,hips,spine,chest,out){
+  let y=rest.root.y+ry+rest.hips.y,z=rest.root.z+rz+rest.hips.z,angle=hips
+  if(leg.front){
+   y+=rest.spine.y*cos(angle)-rest.spine.z*sin(angle);z+=rest.spine.y*sin(angle)+rest.spine.z*cos(angle);angle+=spine
+   y+=rest.chest.y*cos(angle)-rest.chest.z*sin(angle);z+=rest.chest.y*sin(angle)+rest.chest.z*cos(angle);angle+=chest}
+  out.y=y+leg.o.y*cos(angle)-leg.o.z*sin(angle);out.z=z+leg.o.y*sin(angle)+leg.o.z*cos(angle);out.angle=angle
+  return out
+ }
+ function fromClip(clip,u,loop,out){
+  read(clip,u,loop)
+  for(let k=0;k<BODY_N;k++)out[k]=row[BODY_COLUMNS[k]]
+  for(let i=0;i<4;i++){
+   const leg=LEGS[i],c=LEG_COLUMNS[i],r=legRoot(leg,row[0],row[1],row[BODY_COLUMNS[2]],row[BODY_COLUMNS[3]],row[BODY_COLUMNS[4]],joint0)
+   const a1=r.angle+row[c[0]],a2=a1+row[c[1]],a3=a2+row[c[2]],j=BODY_N+i*4
+   out[j]=r.z+leg.o1.y*sin(a1)+leg.o1.z*cos(a1)+leg.o2.y*sin(a2)+leg.o2.z*cos(a2)+leg.o3.y*sin(a3)+leg.o3.z*cos(a3)
+   out[j+1]=r.y+leg.o1.y*cos(a1)-leg.o1.z*sin(a1)+leg.o2.y*cos(a2)-leg.o2.z*sin(a2)+leg.o3.y*cos(a3)-leg.o3.z*sin(a3)
+   out[j+2]=row[c[2]];out[j+3]=wrap(a3+row[c[3]])}
+  return out
+ }
+ // chód z klipu z kopytami przyklejonymi do drogi: w podporze noga cofa się dokładnie tyle,
+ // ile koń biegnie, a w przenoszeniu poprawka płynnie przechodzi z końca podpory w początek.
+ // scale to długość drogi na metr dystansu (na zakrętach trasa jest dłuższa niż „dist”)
+ function makeGait(clip,stance,stride){
+  const probe=newPose()
+  const fix=stance.map((s,i)=>{
+   const at=u=>{fromClip(clip,s.from+u,true,probe);const j=BODY_N+i*4;return [probe[j],probe[j+1],probe[j+3]]}
+   const [z0,y0,a0]=at(0),[z1,y1,a1]=at(s.length)
+   return {from:s.from,length:s.length,mid:s.mid,half:stride*s.length/2,z0,z1,y0:need(LEGS[i],a0*.6)-y0,y1:need(LEGS[i],a1*.6)-y1}})
+  return (phase,scale,out)=>{
+   fromClip(clip,phase,true,out)
+   for(let i=0;i<4;i++){
+    const f=fix[i],s=frac(phase-f.from),j=BODY_N+i*4
+    if(s<f.length){
+     const u=s/f.length,flat=ease(0,.3,u)*(1-ease(.7,1,u))
+     out[j+3]*=.6*(1-flat);out[j]=f.mid+(stride*s-f.half)*scale;out[j+1]=need(LEGS[i],out[j+3])
+    }else{
+     const u=(s-f.length)/(1-f.length),w=ease(0,1,u),edge=ease(0,.25,u)*(1-ease(.75,1,u))
+     out[j]+=lerp(f.mid+f.half*scale-f.z1,f.mid-f.half*scale-f.z0,w);out[j+1]=max(out[j+1]+lerp(f.y1,f.y0,w),need(LEGS[i],out[j+3]))
+     out[j+3]*=lerp(.6,1,edge)}}
+   return out}
+ }
+ const gallop=makeGait(CLIPS.gallop,data.stance.gallop,STRIDE),trot=makeGait(CLIPS.trot,data.stance.trot,TROT)
+
+ // --- pozy ręczne ---
+ function standing(out){
+  out.fill(0)
+  for(let i=0;i<4;i++){const j=BODY_N+i*4;out[j]=LEGS[i].z;out[j+1]=LEGS[i].y}
+  return out
+ }
+ // skok jak u konia na parkurze; p: 0 wybicie, .5 szczyt, 1 przyziemienie. Wiersze:
+ // [p, przód: dz, y, zgięcie, kopyto, tył: dz, y, zgięcie, kopyto, biodra, szyja, głowa]
+ const JUMP=[
+  [0,  -.1,.55,-1.4,-1.1,  .34,.06, 0,-.7,   .2, .1,0],
+  [.18,-.22,.86,-2,-1.4,   .55,.16, .1,-.9,  .27, .08,.05],
+  [.42,-.3,.98,-2.2,-1.5,  .3,.62, 1.1,-1.1, .08,-.16,.08],
+  [.62,-.34,.9,-1.9,-1.3,  .22,.68, 1.2,-1,  -.08,-.2,.06],
+  [.82,-.6,.42,-.5,-.25,   .05,.58, .9,-.7,  -.17,-.04,-.02],
+  [1,  -.52,.24,-.05,.05, -.05,.42, .6,-.4,  -.1,.06,-.05]]
+ function jumping(p,out){
+  let k=1;while(k<JUMP.length-1&&JUMP[k][0]<p)k++
+  const a=JUMP[k-1],b=JUMP[k],t=ease(a[0],b[0],p)
+  out.fill(0)
+  for(let i=0;i<4;i++){
+   const leg=LEGS[i],o=leg.front?1:5,j=BODY_N+i*4,other=i>1?1:0
+   out[j]=leg.z+lerp(a[o],b[o],t)+other*(leg.front?.06:-.05)
+   out[j+1]=lerp(a[o+1],b[o+1],t)+other*.04
+   out[j+2]=lerp(a[o+2],b[o+2],t);out[j+3]=lerp(a[o+3],b[o+3],t)}
+  out[BODY.hips]=lerp(a[9],b[9],t)
+  out[BODY.neck1]=lerp(a[10],b[10],t);out[BODY.neck2]=out[BODY.neck1]*.5;out[BODY.head]=lerp(a[11],b[11],t)
+  return out
+ }
+ function blend(out,other,w){if(w>0)for(let k=0;k<out.length;k++)out[k]+=(other[k]-out[k])*w}
+
  const state={mode:'',at:0,fin:0,gait:0,offset:0,landed:1,airborne:false,hop:0,
   clock:0,breath:0,effort:0,
   blink:9,nextBlink:1.2,double:false,twitch:[1.4,2.6],
-  act:0,actTime:0,actFor:1.5,look:0,tilt:0,paw:0,
+  act:0,actTime:0,actFor:1.5,look:0,tilt:0,paw:0,graze:0,
   vert:0,vel:0,speed:0,heading:0}
- // sprężyny: odchylenie i prędkość; ogon (pochylenie, na boki), grzywa (2 kości × 5 pasm), uszy
+ const pose=newPose(),other=newPose()
+ // sprężyny: odchylenie i prędkość; ogon (pochylenie, na boki), grzywa (pasma × kości), uszy
  const spring=n=>({x:new Float32Array(n),v:new Float32Array(n)})
- const tailUp=spring(5),tailSide=spring(5),maneBack=spring(10),maneOut=spring(10),earFlop=spring(2)
+ const MANE_N=MANE_CHAINS*MANE_LEVELS
+ const tailUp=spring(TAIL_BONES),tailSide=spring(TAIL_BONES),maneBack=spring(MANE_N),maneOut=spring(MANE_N),earFlop=spring(2)
  const springs=[tailUp,tailSide,maneBack,maneOut,earFlop]
  function settle(q,i,stiff,damping,low,high,h){
   q.v[i]+=(-stiff*q.x[i]-2*damping*sqrt(stiff)*q.v[i])*h;q.x[i]+=q.v[i]*h
   if(q.x[i]<low){q.x[i]=low;if(q.v[i]<0)q.v[i]=0}else if(q.x[i]>high){q.x[i]=high;if(q.v[i]>0)q.v[i]=0}
  }
- const foot={y:0,z:0,a:0},next={y:0,z:0,a:0},other={y:0,z:0,a:0} // podeszwa: wysokość, z, pochylenie
- const hip=new T.Vector3(),qa=new T.Quaternion(),qb=new T.Quaternion(),X=new T.Vector3(1,0,0),Z=new T.Vector3(0,0,1)
- const B=name=>rig.bones[rig.id[name]]
- const R=rig&&{
-  hips:B('hips'),pelvis:B('pelvis'),chest:B('chest'),neck1:B('neck1'),neck2:B('neck2'),head:B('head'),
-  ears:[B('earL'),B('earR')],
-  eyes:['L','R'].map(e=>({lid:B('lid'+e),lash:B('lash'+e),shut:B('shut'+e),glad:B('glad'+e)})),
-  legs:[0,1,2,3].map(i=>{
-   const upper=B('upper'+i),lower=B('lower'+i),pastern=B('pastern'+i),hoof=B('hoof'+i),hind=i%2
-   upper.rotation.order='ZYX'
-   const a=hypot(lower.position.y,lower.position.z),b=hypot(pastern.position.y,pastern.position.z)
-   return {upper,lower,pastern,hoof,a,b,
-    bind1:atan2(lower.position.z,-lower.position.y),bind2:atan2(pastern.position.z,-pastern.position.y),
-    parent:B(hind?'pelvis':'chest'),offset:upper.position.clone().sub(rig.at[rig.id[hind?'pelvis':'chest']])}}),
-  tail:[0,1,2,3,4].map(i=>B('tail'+i)),
-  mane:MANE.map((_,k)=>[B('maneA'+k),B('maneB'+k)])}
- // kąty odcinków ogona względem poziomu (do tyłu): w pozycji wiązania, w biegu, przy wznoszeniu,
+ const R={
+  root:B('Root'),breath:B('Breath'),neck1:B('Neck1'),neck2:B('Neck2'),neck3:B('Neck3'),head:B('Head'),jaw:B('Jaw'),
+  ears:[B('Ear_L'),B('Ear_R')],lids:[B('Lid_L'),B('Lid_R')],
+  tail:Array.from({length:TAIL_BONES},(_,i)=>B('Tail'+(i+1))),
+  mane:Array.from({length:MANE_N},(_,i)=>B('Mane'+floor(i/MANE_LEVELS)+'_'+i%MANE_LEVELS))}
+ // kąty odcinków ogona względem poziomu do tyłu: w pozycji wiązania, w biegu, przy wznoszeniu,
  // opadaniu, radości i wspięciu; LOW i HIGH nie pozwalają ogonowi wejść w zad
- const tailBind=rig&&[0,1,2,3,4].map(i=>{const a=rig.joints[i],b=rig.joints[i+1];return atan2(b.y-a.y,b.z-a.z)})
- const tailRun=[1.05,.56,.26,.14,.26],tailRise=[.98,.5,.2,.08,.18],tailFall=[1.18,.8,.5,.36,.5]
- const tailJoy=[1.2,.72,.3,.05,.3],tailRear=[.8,.15,-.35,-.5,-.15]
- const LOW=[.55,-.5,-1.35,-1.5,-1.2],HIGH=[1.45,1.25,1.15,1.15,1.3]
+ const axis=tailAxis(rig)
+ const tailBind=R.tail.map((_,i)=>{const a=axis.joints[i],b=axis.joints[i+1];return atan2(b.y-a.y,b.z-a.z)})
+ const tailRun=[.55,.22,-.08,-.3,-.5,-.68,-.82],tailRise=[.5,.15,-.25,-.55,-.75,-.9,-1],tailFall=[.9,.72,.45,.25,.08,-.1,-.25]
+ const tailJoy=[.6,.25,-.2,-.55,-.85,-1.05,-1.2],tailRear=[.75,.35,-.15,-.5,-.75,-.95,-1.1]
+ const LOW=[-.45,-1.2,-1.55,-1.65,-1.65,-1.65,-1.65],HIGH=[1.15,1,.85,.8,.8,.85,.9]
 
- function soleLift(a){
-  const s=abs(sin(a)),c=cos(a);let lift=0
-  for(let i=0;i<HOOF_PROFILE.length;i++)lift=max(lift,HOOF_PROFILE[i][0]*s-HOOF_PROFILE[i][1]*c)
-  return lift
+ // noga: dwa odcinki (ramię oraz przedramię z nadpęciem zgiętym o flex) i kopyto o zadanym kącie
+ function solveLeg(leg,parentY,parentZ,parentAngle,ty,tz,flex,slope){
+  const oy=leg.o.y*cos(parentAngle)-leg.o.z*sin(parentAngle),oz=leg.o.y*sin(parentAngle)+leg.o.z*cos(parentAngle)
+  const y0=parentY+oy,z0=parentZ+oz
+  // drugi odcinek w układzie kości przedramienia
+  const by=leg.o2.y+leg.o3.y*cos(flex)-leg.o3.z*sin(flex),bz=leg.o2.z+leg.o3.y*sin(flex)+leg.o3.z*cos(flex)
+  const a=leg.a,b=hypot(by,bz),dy=ty-y0,dz=tz-z0,r=clamp(hypot(dy,dz),abs(a-b)+.015,a+b-.002)
+  const aim=atan2(dz,dy),first=aim+leg.side*acos(clamp((a*a+r*r-b*b)/(2*a*r),-1,1))
+  const ey=y0+a*cos(first),ez=z0+a*sin(first)
+  const second=atan2(z0+r*sin(aim)-ez,y0+r*cos(aim)-ey)
+  const upper=first-leg.bind,lower=second-atan2(bz,by)
+  leg.upper.rotation.x=wrap(upper-parentAngle)
+  leg.lower.rotation.x=wrap(lower-upper)
+  leg.cannon.rotation.x=flex
+  leg.hoof.rotation.x=wrap(slope-lower-flex)
  }
- // krzywa przez klucze [u0,v0, u1,v1, ...] z miękkimi przejściami
- function keys(u,u0,v0,u1,v1,u2,v2,u3,v3){
-  return u<u1?lerp(v0,v1,ease(u0,u1,u)):u<u2?lerp(v1,v2,ease(u1,u2,u)):lerp(v2,v3,ease(u2,u3,u))
- }
- // galop: tor podeszwy nogi i w fazie c. W fazie podporu kopyto cofa się dokładnie
- // tyle, ile kucyk biegnie do przodu, więc nie ślizga się po drodze.
- function gallop(i,c,out){
-  const hind=i%2,s=frac(c-FOOTFALL[i]),half=DUTY*STRIDE/2,mid=(hind?LEG_Z+.02:-LEG_Z-.06)
-  if(s<DUTY){
-   const u=s/DUTY
-   out.z=mid-half+STRIDE*s
-   out.a=keys(u,0,.13,.3,0,.55,0,1,-.75)
-   out.y=0
-  }else{
-   const u=(s-DUTY)/(1-DUTY),u2=u*u,u3=u2*u,m=.3*STRIDE*(1-DUTY)
-   out.z=mid+(2*u3-3*u2+1)*half+(u3-2*u2+u)*m+(-2*u3+3*u2)*-half+(u3-u2)*m
-   out.a=keys(u,0,-.75,.3,hind?-.95:-1.25,.74,-.25,1,.13)
-   out.y=(hind?.24:.32)*sin(PI*Math.pow(u,.85))
-  }
- }
- // kłus przy hamowaniu: krótszy krok, nogi parami po przekątnej
- function trot(i,c,out){
-  const s=frac(c-TROT_FALL[i]),mid=i%2?LEG_Z:-LEG_Z,half=TROT_DUTY*TROT/2
-  if(s<TROT_DUTY){out.z=mid-half+TROT*s;out.a=0;out.y=0;return}
-  const u=(s-TROT_DUTY)/(1-TROT_DUTY)
-  out.z=mid+half-2*half*ease(0,1,u);out.y=.22*sin(PI*u);out.a=-.8*sin(PI*u)
- }
- // poza w locie: wybicie (tył wyciągnięty, przód wysoko), potem podkulone nogi
- function tuck(i,p,out){
-  const hind=i%2,k=ease(.12,.38,p),z=hind?LEG_Z:-LEG_Z
-  if(hind){out.y=lerp(.03,.34,k);out.z=z+lerp(.46,.08,k);out.a=lerp(-.75,-.95,k)}
-  else{out.y=lerp(.5,.45,k);out.z=z+lerp(-.3,-.1,k);out.a=lerp(-1.25,-1.35,k)}
-  out.y+=i>1?.03:0
- }
- function blend(to,from,w){to.y=lerp(to.y,from.y,w);to.z=lerp(to.z,from.z,w);to.a=lerp(to.a,from.a,w)}
-
- function solveLeg(i,x,y,z,a,slope){
-  const L=R.legs[i]
-  // biodro po ruchu tułowia; łopatka przesuwa się trochę za kopytem
-  hip.copy(L.offset).applyMatrix4(L.parent.matrix).applyMatrix4(R.hips.matrix)
-  hip.z+=.25*(z-(i%2?LEG_Z:-LEG_Z))
-  L.upper.position.copy(hip)
-  // od podeszwy w górę: staw kopytowy, potem pęcina
-  const pastern=a*.6+slope
-  const jy=y+HOOF_Y*cos(a),jz=z+HOOF_Y*sin(a)
-  const dx=x-hip.x,dy=jy+(FETLOCK_Y-HOOF_Y)*cos(pastern)-hip.y,dz=jz+(FETLOCK_Y-HOOF_Y)*sin(pastern)-hip.z
-  // przy wspięciu kopyto bywa wysoko, prawie na wysokości biodra: przechył w bok ma wtedy limit
-  const roll=atan2(dx,max(-dy,.4)),down=dx*sin(roll)-dy*cos(roll),r=clamp(hypot(down,dz),abs(L.a-L.b)+.02,L.a+L.b-.0004)
-  const aim=atan2(dz,down),bend=acos(clamp((L.a*L.a+r*r-L.b*L.b)/(2*L.a*r),-1,1))
-  const first=aim+(i%2?bend:-bend) // kolano do przodu, staw skokowy do tyłu
-  const second=atan2(sin(aim)*r-sin(first)*L.a,cos(aim)*r-cos(first)*L.a)
-  const t1=L.bind1-first,t2=L.bind2-second
-  L.upper.rotation.set(t1,0,roll)
-  L.lower.rotation.x=t2-t1
-  L.pastern.rotation.x=pastern-t2
-  // kopyto ma dokładnie zadane pochylenie i leży płasko w poprzek
-  qa.setFromAxisAngle(Z,roll).multiply(qb.setFromAxisAngle(X,pastern)).invert()
-  L.hoof.quaternion.copy(qa).multiply(qb.setFromAxisAngle(X,a))
- }
- // powieka (0 otwarta, 1 zamknięta) i kreska zamkniętego oka; radosna wygięta w górę
- function eye(e,closed,happy){
-  const l=max(.001,closed),done=closed>.8
-  e.lid.scale.set(1,l,l<.02?.001:cbrt(l))
-  e.lash.scale.setScalar(done?.001:1)
-  e.shut.scale.setScalar(done&&!happy?1:.001)
-  e.glad.scale.setScalar(done&&happy?1:.001)
- }
+ // powieka: 0 otwarta, 1 zamknięta
+ function eye(lid,closed){const l=max(.001,closed);lid.scale.set(1,l,l<.02?.001:cbrt(l))}
 
  // air i vy to wysokość i prędkość widoczne na ekranie, fin to sekundy od przekroczenia mety
  return function animate(dt,mode,at,air,vy,vel,fin){
@@ -244,7 +190,7 @@ function ponyAnimator(rig,body,tail,legs){
   // nowa runda: wszystko wraca do spokoju i nic nie smaga
   const fresh=at<s.at-.5||mode==='run'&&(s.mode===''||s.mode==='home'||s.mode==='end')
   if(fresh){
-   s.offset=0;s.landed=1;s.gait=0;s.airborne=false;s.hop=0;s.look=s.tilt=s.paw=0;s.act=0;s.fin=0
+   s.offset=0;s.landed=1;s.gait=0;s.airborne=false;s.hop=0;s.look=s.tilt=s.paw=s.graze=0;s.act=0;s.fin=0
    for(let i=0;i<springs.length;i++){springs[i].x.fill(0);springs[i].v.fill(0)}}
   s.at=at
   s.clock+=dt
@@ -252,183 +198,182 @@ function ponyAnimator(rig,body,tail,legs){
   if(s.airborne&&!airborne){s.offset=frac(LANDING-at/STRIDE);s.landed=0}
   s.airborne=airborne
 
-  // --- po mecie: podskoki, wspięcie, obrót ---
+  // --- po mecie: podskok z obrotem, wspięcie, spokojna radość ---
   let hop=0,hopSpeed=0,hopShape=0
   if(over){
    let u=-1,size=0,time=1
-   if(fin>=PARTY.turn[0]&&fin<PARTY.turn[1]){time=PARTY.turn[1]-PARTY.turn[0];u=(fin-PARTY.turn[0])/time;size=.5}
-   else if(fin>=PARTY.hop[0]&&fin<PARTY.hop[1]){time=PARTY.hop[1]-PARTY.hop[0];u=(fin-PARTY.hop[0])/time;size=.34}
-   else if(fin>=PARTY.loop){const w=(fin-PARTY.loop)%PARTY.period;if(w<.45){time=.45;u=w/time;size=.24}}
+   if(fin>=PARTY.turn[0]&&fin<PARTY.turn[1]){time=PARTY.turn[1]-PARTY.turn[0];u=(fin-PARTY.turn[0])/time;size=.34}
+   else if(fin>=PARTY.loop){const w=(fin-PARTY.loop)%PARTY.period;if(w<.5&&floor((fin-PARTY.loop)/PARTY.period)%2){time=.5;u=w/time;size=.16}}
    if(u>=0){hopShape=sin(PI*u);hop=size*hopShape;hopSpeed=size*PI/time*cos(PI*u)}}
   if(s.hop>0&&hop===0)s.landed=0
   s.hop=hop
   s.landed=min(1,s.landed+dt/.34)
-  const rear=over?bump(PARTY.rear[0],PARTY.rear[1],fin,.28):0
+  const rear=over?bump(PARTY.rear[0],PARTY.rear[1],fin,.3):0
   const brace=over?bump(.4,1.15,fin,.3):0          // odchylenie do tyłu przy hamowaniu
   const turn=over?ease(PARTY.turn[0],PARTY.turn[1],fin):0
-  const joy=over?ease(1.5,1.9,fin):0
+  const joy=over?ease(1.4,1.9,fin):0
   const slow=over?ease(.12,.45,fin):0              // galop przechodzi w kłus
-  // radosne oczy i puszczone oczko
-  let glad=over?bump(1.62,2.38,fin,.08):0,wink=over?bump(2.42,3,fin,.08):0
-  if(over&&fin>=PARTY.loop){
-   const w=(fin-PARTY.loop)%PARTY.period,odd=floor((fin-PARTY.loop)/PARTY.period)%2
-   if(w<.7){if(odd)wink=bump(0,.7,w,.08);else glad=bump(0,.7,w,.08)}}
 
   // waga galopu: rozpęd przy starcie, uspokojenie na mecie; pauza nie zmienia niczego
   if(mode==='run')s.gait=min(1,s.gait+dt*8)
   else if(home)s.gait=0
   else if(over)s.gait=min(s.gait,1-ease(PARTY.stop-.3,PARTY.stop,fin))
   const g=s.gait,calm=1-g
-  const c=frac(at/STRIDE+s.offset),tc=frac(at/TROT)
   const p=airborne?clamp((9.7-vy)/19.4,0,1):0              // 0 wybicie, .5 szczyt, 1 ziemia
-  const fly=airborne?ease(0,.1,p)*(1-ease(.6,1,p)):0      // udział czystej pozy lotu
+  const fly=airborne?ease(0,.1,p)*(1-ease(.74,1,p)):0      // udział czystej pozy lotu
   const launch=airborne?ease(0,.05,p)*(1-ease(.14,.36,p)):0
-  const gc=airborne&&p>.5?frac(LANDING-(1-p)*.3):c        // przed lądowaniem nogi sięgają do fazy LANDING
-  const sway=(1-fly)*(1-slow)                             // falowanie w rytm kroku; w locie cichnie
+  const c=frac(at/STRIDE+s.offset)
+  const phase=airborne&&p>.5?frac(LANDING-(1-p)*.3):c      // przed lądowaniem nogi sięgają do fazy LANDING
+  const sway=(1-fly)*(1-slow)
   // przysiad po lądowaniu: szybko w dół, potem wstaje z lekkim odbiciem
   const q=s.landed,press=q<.28?sin(q/.28*PI/2):cos((q-.28)/.72*PI/2)-.22*sin((q-.28)/.72*PI)
   const squash=press*(airborne?1-ease(0,.1,p):1)
   const rise=clamp(vy/9.7,-1,1)
-  const float=airborne?ease(0,.7,-rise)*(1-ease(.78,1,p)):0 // opadanie; gaśnie przed ziemią, więc nic nie przeskakuje
+  const float=airborne?ease(0,.7,-rise)*(1-ease(.78,1,p)):0
   const lean=clamp(vel/8,-1,1)
 
-  // --- życie na postoju: rozglądanie, przechylanie głowy, grzebanie kopytkiem ---
+  // --- życie na postoju: rozglądanie, przechylanie głowy, grzebanie kopytem, skubnięcie ---
   if(home||over&&fin>=PARTY.loop){
    s.actTime+=dt
-   if(s.actTime>=s.actFor){s.act=floor(chance()*6);s.actTime=0;s.actFor=1.5+chance()*2}
+   if(s.actTime>=s.actFor){s.act=floor(chance()*6);s.actTime=0;s.actFor=1.6+chance()*2.2}
   }else if(dt)s.act=0
-  const follow=1-exp(-dt*6),pawing=s.act===5&&s.actTime<1.3?1:0
-  s.look+=((s.act===1?.55:s.act===2?-.55:0)-s.look)*follow
-  s.tilt+=((s.act===3?.26:s.act===4?-.26:0)-s.tilt)*follow
-  s.paw+=(pawing-s.paw)*follow
+  const follow=1-exp(-dt*4),pawing=s.act===5&&s.actTime<1.4?1:0
+  s.look+=((s.act===1?.6:s.act===2?-.6:0)-s.look)*follow
+  s.tilt+=((s.act===3?.16:s.act===4?-.16:0)-s.tilt)*follow
+  s.paw+=(pawing-s.paw)*(1-exp(-dt*7))
+  s.graze+=((home&&s.act===4?1:0)-s.graze)*follow
   // oddech: po biegu szybszy i głębszy, potem się uspokaja
   if(mode==='run')s.effort=min(1,s.effort+dt/4);else if(dt)s.effort*=exp(-dt/5)
-  s.breath+=dt*TAU*(.34+.7*s.effort)
-  const puff=sin(s.breath)*calm,deep=.032+.022*s.effort
+  s.breath+=dt*TAU*(.28+.6*s.effort)
+  const puff=sin(s.breath)*calm,deep=.04+.025*s.effort
   // mruganie w nierównych odstępach, czasem podwójne
   if(dt){
    s.blink+=dt;s.nextBlink-=dt
    if(s.nextBlink<=0){s.blink=0;s.double=!s.double&&chance()<.22;s.nextBlink=s.double?.28:1.8+chance()*3.4}}
-  const b=s.blink,blink=b<.06?b/.06:b<.1?1:b<.19?1-(b-.1)/.09:0
+  const bl=s.blink,blink=bl<.06?bl/.06:bl<.1?1:bl<.19?1-(bl-.1)/.09:0
 
-  // tułów
-  const stride=lerp(-.055+.055*cos(TAU*(gc-.86)),.035*cos(TAU*2*tc),slow)
-  const bob=lerp(g*stride,0,fly)-squash*.25+puff*.007-brace*.09-rear*.04
-  const pitch=lerp(g*(1-slow)*.075*cos(TAU*(gc-.13)),.22*rise,fly)+launch*.17-squash*.05+brace*.13
-  const arch=lerp(g*(1-slow)*.07*cos(TAU*(gc-.86)),.07,fly)
-  const roll=-lean*.15+s.tilt*.1
-  const up=rear*.7                                   // kąt wspięcia na tylnych nogach
-
-  if(!rig){ // tryb uproszczony: bieg, podskoki, przednie nogi w górze przy wspięciu
-   body.position.y=bob+hop;body.rotation.set(pitch,0,roll*.5)
-   tail.rotation.set(-g*.9-sin(TAU*gc)*.1*g*sway-rise*.25-joy*.7,lean*.2+sin(TAU*gc)*.08*g*sway+joy*.35*sin(s.clock*6),0)
+  // --- poza ---
+  standing(pose)
+  if(g>0){
+   const scale=home||over?1:1/cos(clamp(rig.pony.rotation.y,-.5,.5))
+   gallop(phase,scale,other)
+   if(slow){trot(frac(at/TROT),1,pose);blend(other,pose,slow);standing(pose)}
+   blend(pose,other,g)}
+  if(fly>0){jumping(p,other);blend(pose,other,fly)}
+  if(hopShape){
+   standing(other)
+   for(let i=0;i<4;i++){const j=BODY_N+i*4,front=LEGS[i].front;other[j]+=front?-.08:.1;other[j+1]+=front?.32:.14;other[j+2]=front?-1.1:.5;other[j+3]=-.7}
+   blend(pose,other,hopShape)}
+  if(rear>0){
+   // klip wspięcia: przednie nogi i tułów z modelu, tylne kopyta zostają na miejscu
+   fromClip(CLIPS.rear,clamp((fin-PARTY.rear[0])*1.75+.15,0,2.6)/2.6,false,other)
    for(let i=0;i<4;i++){
-    gallop(i,gc,foot);tuck(i,p,other)
-    const z=i%2?LEG_Z:-LEG_Z,front=i%2?0:rear
-    const y=lerp(foot.y*g,other.y,fly),dz=lerp((foot.z-z)*g,other.z-z,fly)
-    legs[i].rotation.x=lerp(-Math.asin(clamp(dz/.8,-.9,.9)),1.2,front);legs[i].position.y=.91+y*.6+bob*.5+hop+front*.25}
-   s.mode=mode;s.fin=fin
-   return}
+    const j=BODY_N+i*4
+    if(LEGS[i].front){const wave=sin(fin*13+i*1.6);other[j]+=wave*.09;other[j+1]+=wave*.07;other[j+2]+=wave*.22}
+    else{other[j]=LEGS[i].z;other[j+1]=LEGS[i].y;other[j+3]=0}}
+   blend(pose,other,rear)}
+  if(s.paw>.001){ // grzebanie prawym przednim kopytem
+   const j=BODY_N+8,k=abs(sin(s.actTime*6.5))
+   pose[j]+=(-.14-.16*k)*s.paw;pose[j+1]+=(.06+.22*k)*s.paw;pose[j+2]+=-1*k*s.paw;pose[j+3]+=-.6*s.paw}
 
-  // --- sprężyny grzywy, ogona i uszu: pchają je zmiany prędkości i obroty kucyka ---
+  // --- tułów ---
+  const up=pose[BODY.hips]
+  const bob=puff*.004-squash*.16-brace*.07+(airborne?0:s.graze*-.01)
+  // pochylenie w skoku i przy hamowaniu obraca konia wokół środka, nie wokół bioder
+  const tip=brace*.1+launch*.04-squash*.02
+  const pivotZ=rest.hips.z+rest.root.z,ry=pose[BODY.rootY]+bob+pivotZ*sin(tip),rz=pose[BODY.rootZ]
+  const hips=up+tip,spine=pose[BODY.spine],chest=pose[BODY.chest]-tip*.15
+  const roll=-lean*.12+s.tilt*.04
+  R.root.position.set(0,rest.root.y+hop,rest.root.z)
+  R.root.rotation.z=roll
+  body.Hips.position.set(0,rest.hips.y+ry,rest.hips.z+rz);body.Hips.rotation.x=hips
+  body.Spine.rotation.x=spine;body.Chest.rotation.x=chest
+  R.breath.scale.set(1+puff*deep,1+puff*deep*.6,1)
+
+  // --- szyja i głowa ---
+  const shake=over?bump(2.5,3.15,fin,.15)*sin((fin-2.5)*19):0   // potrząśnięcie grzywą
+  const nodding=over&&fin>=PARTY.loop?max(0,sin((fin-PARTY.loop)*TAU/PARTY.period*2))*.12:0
+  const glance=s.look-turn*(1-joy*.4)*.35
+  const droop=s.graze*.55
+  R.neck1.rotation.set(pose[BODY.neck1]-squash*.22+launch*.1-g*.02-droop*.6-nodding*.5+brace*.12,glance*.22,0)
+  R.neck2.rotation.set(pose[BODY.neck2]-squash*.06-droop*.5-nodding*.3,glance*.3,0)
+  R.neck3.rotation.set(pose[BODY.neck3]-droop*.35,glance*.25,0)
+  R.head.rotation.set(pose[BODY.head]+squash*.22+puff*.02+brace*.06-nodding+droop*.2-joy*(1-rear)*.06,
+   glance*.25+shake*.16,s.tilt+shake*.2+lean*.05)
+  R.jaw.rotation.x=pose[BODY.jaw]-rear*.14
+  const closed=max(blink,rear*bump(2,2.4,fin,.1));eye(R.lids[0],closed);eye(R.lids[1],closed)
+
+  // --- nogi ---
+  const hipsY=rest.root.y+ry+rest.hips.y,hipsZ=rest.root.z+rz+rest.hips.z
+  const spineY=hipsY+rest.spine.y*cos(hips)-rest.spine.z*sin(hips),spineZ=hipsZ+rest.spine.y*sin(hips)+rest.spine.z*cos(hips)
+  const ps=hips+spine,chestY=spineY+rest.chest.y*cos(ps)-rest.chest.z*sin(ps),chestZ=spineZ+rest.chest.y*sin(ps)+rest.chest.z*cos(ps)
+  for(let i=0;i<4;i++){
+   const leg=LEGS[i],j=BODY_N+i*4,slope=pose[j+3]
+   // wysokość w układzie konia bez podskoku; droga leży tam na -air-hop, kopyto nie schodzi niżej
+   const height=max(pose[j+1],need(leg,slope)-air-hop)
+   // cofnięcie przechyłu tułowia, żeby kopyta w skręcie zostały na drodze
+   const target=(height-rest.root.y-leg.x*sin(roll))/cos(roll)+rest.root.y
+   if(leg.front)solveLeg(leg,chestY,chestZ,ps+chest,target,pose[j],pose[j+2],slope)
+   else solveLeg(leg,hipsY,hipsZ,hips,target,pose[j],pose[j+2],slope)}
+
+  // --- sprężyny grzywy, ogona i uszu: pchają je zmiany prędkości i obroty konia ---
   const vert=(airborne?vy:0)+hopSpeed,speed=mode==='run'?9.6:over?9.6*max(0,1-fin/PARTY.stop):0
   const heading=rig.pony.rotation.y
   if(dt>0){
    if(!fresh){
     const jolt=clamp(vert-s.vert,-12,12),side=clamp(vel-s.vel,-8,8),push=clamp(speed-s.speed,-10,10)
     const spin=clamp(atan2(sin(heading-s.heading),cos(heading-s.heading)),-1.2,1.2)
-    for(let i=0;i<5;i++){
-     tailUp.v[i]-=jolt*(.09+.035*i)+push*.14
-     tailSide.v[i]-=side*(.05+.018*i);tailSide.x[i]-=spin*.22}
-    for(let i=0;i<10;i++){
-     const tip=i&1?1.5:1,own=1+(i>>1)*.13
-     maneOut.v[i]+=(-jolt*.2-side*.12+abs(spin)*2.4)*tip*own
-     maneBack.v[i]+=(jolt*.1-push*.17)*tip*own}
-    for(let i=0;i<2;i++)earFlop.v[i]+=jolt*.16
+    for(let i=0;i<TAIL_BONES;i++){
+     tailUp.v[i]-=jolt*(.07+.022*i)+push*.09
+     tailSide.v[i]-=side*(.035+.012*i);tailSide.x[i]-=spin*.14}
+    for(let i=0;i<MANE_N;i++){
+     const level=1+(i%MANE_LEVELS)*.4,own=1+floor(i/MANE_LEVELS)*.07
+     maneOut.v[i]+=(-jolt*.18-side*.1+abs(spin)*2)*level*own
+     maneBack.v[i]+=(jolt*.08-push*.13)*level*own}
+    for(let i=0;i<2;i++)earFlop.v[i]+=jolt*.14
     // zarzucenie grzywą przy wspięciu
-    if(over&&(s.fin<1.8&&fin>=1.8||s.fin<2.12&&fin>=2.12))for(let i=0;i<10;i++){maneOut.v[i]+=i&1?7:5;maneBack.v[i]-=i&1?5:3.5;if(i<5)tailSide.v[i]+=i&1?-2.5:2.5}}
+    if(over&&(s.fin<1.9&&fin>=1.9||s.fin<2.55&&fin>=2.55)){
+     for(let i=0;i<MANE_N;i++){maneOut.v[i]+=i%3*2+4;maneBack.v[i]-=i%3+3}
+     for(let i=0;i<TAIL_BONES;i++)tailSide.v[i]+=i&1?-1.6:1.6}}
    for(let e=0;e<2;e++){ // drgnięcia uszu
     s.twitch[e]-=dt
-    if(s.twitch[e]<=0){earFlop.v[e]+=(chance()<.5?-1:1)*(4+chance()*3);s.twitch[e]=1.4+chance()*3.6}}
+    if(s.twitch[e]<=0){earFlop.v[e]+=(chance()<.5?-1:1)*(3.5+chance()*3);s.twitch[e]=1.4+chance()*3.6}}
    const steps=min(64,ceil(dt*120)),h=dt/steps
    for(let n=0;n<steps;n++){
-    for(let i=0;i<5;i++){
-     settle(tailUp,i,190-i*28,.28,-.45,.55,h)
-     settle(tailSide,i,150-i*20,.3,-.28,.28,h)}
-    for(let i=0;i<10;i++){
-     const stiff=(i&1?95:160)-(i>>1)*9
-     settle(maneBack,i,stiff,.22,-.55,.3,h)
-     settle(maneOut,i,stiff,.2,-.1,.6,h)}
-    for(let e=0;e<2;e++)settle(earFlop,e,260,.22,-.55,.55,h)}
+    for(let i=0;i<TAIL_BONES;i++){
+     settle(tailUp,i,170-i*18,.3,-.32,.4,h)
+     settle(tailSide,i,130-i*14,.3,-.22,.22,h)}
+    for(let i=0;i<MANE_N;i++){
+     const level=i%MANE_LEVELS,stiff=170-level*45-floor(i/MANE_LEVELS)*5
+     settle(maneBack,i,stiff,.24,-.4,.3,h)
+     settle(maneOut,i,stiff,.22,-.08,.45,h)}
+    for(let e=0;e<2;e++)settle(earFlop,e,260,.22,-.5,.5,h)}
    s.vert=vert;s.vel=vel;s.speed=speed;s.heading=heading;s.fin=fin;s.mode=mode}
 
-  // wspięcie obraca tułów wokół tylnych bioder
-  const py=.95+bob,pz=LEG_Z,cu=cos(up),su=sin(up)
-  R.hips.position.set(-sin(roll)*.55,py+.1*cu+pz*su+hop,pz+.1*su-pz*cu)
-  R.hips.rotation.set(pitch+up,0,roll)
-  R.hips.scale.set(1+squash*.06-launch*.02,1-squash*.09-launch*.02,1+squash*.035+launch*.07)
-  R.pelvis.rotation.x=arch;R.chest.rotation.x=-arch
-  const wide=1+puff*deep,tall=1+puff*deep*.8,long=1+puff*deep*.3
-  R.chest.scale.set(wide,tall,long);R.neck1.scale.set(1/wide,1/tall,1/long)
-  R.hips.updateMatrix();R.pelvis.updateMatrix();R.chest.updateMatrix()
-
-  // szyja i głowa: kiwnięcie w rytm, głowa pilnuje wzroku
-  const nod=lerp(g*(1-slow)*cos(TAU*(gc-.5)),0,fly)
-  const shake=over?bump(1.75,2.35,fin,.12)*sin((fin-1.75)*21):0
-  R.neck1.rotation.x=-nod*.085-squash*.3+fly*.07*rise+launch*.13-g*.04-up*.35
-  // obrót dzieli się na całą szyję, więc pasma grzywy z głowy nie wchodzą w szyję
-  const glance=s.look-turn*.55
-  R.neck1.rotation.y=glance*.18
-  R.neck2.rotation.set(-nod*.05-squash*.11+fly*.04*rise-up*.15,glance*.3,0)
-  R.head.rotation.set(nod*.07-pitch*.55+squash*.24+g*.04-fly*.08*rise-up*.35+puff*.018+brace*.08,
-   glance*.28+shake*.1,lean*.07+s.tilt+shake*.22+joy*.07*sin(s.clock*2.6)*(1-rear))
+  // uszy dopiero po sprężynach: inaczej pauza pokazałaby o klatkę nowsze drgnięcie
   for(let e=0;e<2;e++){
-   const out=e?-1:1
-   R.ears[e].rotation.set(g*.11*sin(TAU*(gc-.3))*sway+fly*.22*rise+squash*.45+earFlop.x[e],0,
-    out*(squash*.2-glad*.1)+earFlop.x[e]*out*.35)}
-  // oczy: lewe i prawe; oczko puszcza prawe
-  eye(R.eyes[0],max(blink,glad),glad>.5)
-  eye(R.eyes[1],max(blink,glad,wink),glad>.5||wink>.5)
-
-  // nogi
-  for(let i=0;i<4;i++){
-   const hind=i%2,z=hind?LEG_Z:-LEG_Z,x=(i<2?-LEG_X:LEG_X)
-   gallop(i,gc,foot)
-   if(slow){trot(i,tc,other);blend(foot,other,slow)}
-   next.y=foot.y*g;next.z=lerp(z,foot.z,g);next.a=foot.a*g
-   if(fly){tuck(i,p,other);blend(next,other,fly)}
-   next.z-=(hind?.08:.17)*brace                      // przednie nogi zaparte
-   if(hopShape){other.y=.2;other.z=z+(hind?.06:-.1);other.a=hind?-.7:-1.15;blend(next,other,hopShape)}
-   // podeszwa nigdy poniżej drogi (w układzie kucyka droga leży na wysokości -air)
-   next.y=max(next.y,-air)+hop
-   if(rear){
-    if(hind){other.y=0;other.z=LEG_Z-.08;other.a=0}
-    else{ // przednie nogi machają w górze razem z piersią
-     const ky=.48+.13*sin(fin*17+i*1.7)-.95,kz=-.8-pz
-     other.y=py+ky*cu-kz*su;other.z=pz+ky*su+kz*cu;other.a=-1.15+up}
-    blend(next,other,rear)}
-   if(i===2&&s.paw>.001){other.y=.2*abs(sin(s.actTime*8));other.z=z-.16;other.a=-.7;blend(next,other,s.paw)}
-   solveLeg(i,x,next.y+soleLift(next.a),next.z,next.a,.2*g*(1-fly))}
-
-  // ogon: w biegu uniesiony i niesiony z tyłu, żeby było widać tylne nogi
-  const move=max(g,airborne?1:0),rising=ease(0,.7,rise)
+   const side=e?-1:1
+   R.ears[e].rotation.set(pose[BODY.ear]+squash*.35+earFlop.x[e]-launch*.2,0,side*(-.06*calm)+earFlop.x[e]*side*.45)}
+  // --- ogon: w biegu uniesiony i niesiony z tyłu ---
+  const move=max(g,airborne?1:0),rising=ease(0,.7,rise),pitch=up+tip
   let parent=0
-  for(let i=0;i<5;i++){
+  for(let i=0;i<TAIL_BONES;i++){
    let angle=lerp(tailBind[i],tailRun[i],move)
    angle=lerp(angle,tailRise[i],fly*rising);angle=lerp(angle,tailFall[i],float)
    angle=lerp(angle,tailJoy[i],joy);angle=lerp(angle,tailRear[i],rear)
-   angle+=move*.09*sin(TAU*gc-i*1.1)*sway-squash*(i?.18:.06)+brace*(i?.28:.08)+tailUp.x[i]
+   angle+=move*.1*sin(TAU*phase-i*.8)*sway-squash*(i?.12:.05)+brace*(i?.2:.06)+tailUp.x[i]+puff*.01
    angle=clamp(angle,LOW[i],HIGH[i])
-   const bend=tailBind[i]-angle-(i?0:pitch+up+arch) // obrót świata odcinka wokół osi x
-   R.tail[i].rotation.set(bend-parent,move*.07*sin(TAU*gc-i*.8)*sway-lean*.025+tailSide.x[i]+joy*(1-rear)*.11*sin(s.clock*6.5-i*.7),0)
+   const bend=tailBind[i]-angle-(i?0:pitch) // obrót świata odcinka wokół osi x
+   R.tail[i].rotation.set(bend-parent,move*.05*sin(TAU*phase-i*.7)*sway-lean*.02+tailSide.x[i]+
+    (joy*(1-rear)*.09+calm*(1-joy)*.015)*sin(s.clock*(joy?4.5:1.3)-i*.6),0)
    parent=bend}
-  // grzywa: falowanie w biegu plus bezwładność ze sprężyn; do szyi wchodzi najwyżej o włos
-  for(let k=0;k<R.mane.length;k++){
-   const a=R.mane[k][0],m=R.mane[k][1],wave=sin(TAU*(gc-.22)-k*.5)*sway,late=sin(TAU*(gc-.4)-k*.5)*sway
-   const small=k===4?.35:1,j=k*2
-   a.rotation.set(clamp(-move*.07+wave*.06*g-float*.12+squash*.12+maneBack.x[j],-.6,.25)*small,0,
-    clamp(wave*.035*g+float*.14+maneOut.x[j],-.1,.55)*small)
-   m.rotation.set(clamp(-move*.1+late*.1*g-float*.18+squash*.2+maneBack.x[j+1],-.7,.3)*small,0,
-    clamp(late*.05*g+float*.2+maneOut.x[j+1],-.12,.65)*small)}
+  // --- grzywa: opada po lewej stronie; w biegu wiatr unosi ją i zgarnia do tyłu ---
+  for(let i=0;i<MANE_N;i++){
+   const level=i%MANE_LEVELS,k=floor(i/MANE_LEVELS),wave=sin(TAU*phase-k*.7-level*.9)*sway
+   const flow=max(move,rear*.5),breeze=sin(s.clock*1.7-k*.6-level)*.02*calm
+   // dodatnie „out” i „back” odchylają pasmo od szyi i do tyłu
+   const back=clamp(flow*(.13+level*.09)+wave*.07*g+float*.08-squash*.09-maneBack.x[i],-.2,.75)
+   const out=clamp(flow*(.09+level*.07)+wave*.05*g+float*(.12+level*.06)+maneOut.x[i]+breeze,-.06,.7)
+   R.mane[i].rotation.set(-back,0,-out)}
  }
 }
