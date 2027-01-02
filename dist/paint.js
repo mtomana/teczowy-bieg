@@ -29,7 +29,7 @@ function paintTextures(size=1){
   t.generateMipmaps=true;t.anisotropy=4;t.needsUpdate=true;return t}
  if(typeof document==='undefined'||!document.createElement){
   const flat=new T.DataArrayTexture(new Uint8Array(5*4).fill(128),1,1,5);flat.needsUpdate=true
-  return {grass:blank(),path:blank(),detail:blank(),leaves:blank(),decals:blank(),cloud:blank(),bed:blank(),made:false,
+  return {grass:blank(),path:blank(),detail:blank(),leaves:blank(),decals:blank(),cloud:blank(),bed:blank(),sky:blank(),made:false,
    relief:{layers:flat,path:blank(),waves:blank()}}}
 
  const seeded=n=>()=>(n=n*16807%2147483647)/2147483647
@@ -398,7 +398,107 @@ function paintTextures(size=1){
   return texture(c,{colour:true,repeat:false})
  }
 
- const made={grass:grass(),path:path(),detail:detail(),leaves:leaves(),decals:decals(),cloud:cloud(),bed:bed(),made:true}
+ // --- panorama nieba: przejście od błękitu do brzoskwini, słońce, obłoki, góry i daleka tęcza ---
+ // Kolumny to azymut, wiersze to tangens wysokości (jak w shaderze skyMesh w world.js).
+ function sky(){
+  const W=1536*size,H=384*size,[c,g]=surface(W,H),{side,low,high}=SKY.pano,rad=Math.PI/180
+  const tl=Math.tan(low*rad),th=Math.tan(high*rad)
+  const X=az=>(az/(2*side)+.5)*W,Y=el=>(th-Math.tan(el*rad))/(th-tl)*H
+  const perX=W/(2*side),perY=rad*H/(th-tl) // piksele na stopień w bok i (przy horyzoncie) w górę
+  const parts=(p,a=1)=>rgb(p[0]*255,p[1]*255,p[2]*255,a)
+  const mixed=(a,b,t)=>a.map((v,i)=>v+(b[i]-v)*t)
+  // niebo i horyzont cieplejszy pod słońcem: w pionie przejście, w bok co kilka stopni
+  for(let x=0;x<W;x+=8*size){
+   const az=((x+4*size)/W-.5)*2*side,horizon=horizonParts(az),grad=g.createLinearGradient(0,0,0,H)
+   const near=Math.max(0,Math.cos((az-SKY.azimuth)*rad))**8
+   for(const [el,colour] of SKY.stops){
+    const warm=el<8?near*(1-el/8):0
+    grad.addColorStop(Y(el)/H,parts(mixed(rgbParts(colour),rgbParts(SKY.warm),warm)))}
+   grad.addColorStop(Y(0)/H,parts(horizon));grad.addColorStop(1,parts(horizon))
+   g.fillStyle=grad;g.fillRect(x,0,8*size+1,H)
+  }
+  // słońce: szeroka poświata, jasny krąg i tarcza (kółka w stopniach, więc rozciągnięte jak płótno)
+  const sunX=X(SKY.azimuth),sunY=Y(SKY.elevation),stretch=perY*(1+Math.tan(SKY.elevation*rad)**2)/perX
+  g.save();g.translate(sunX,sunY);g.scale(1,stretch)
+  for(const [r,stops] of [[34,[[0,[255,214,150,.6]],[.35,[255,208,160,.3]],[1,[255,200,170,0]]]],
+    [9,[[0,[255,244,204,1]],[.3,[255,232,170,.7]],[1,[255,220,160,0]]]],
+    [2.1,[[0,[255,255,244,1]],[.72,[255,250,222,1]],[1,[255,238,180,0]]]]]){
+   const grad=g.createRadialGradient(0,0,0,0,0,r*perX)
+   for(const [at,col] of stops)grad.addColorStop(at,rgb(...col))
+   g.fillStyle=grad;g.beginPath();g.arc(0,0,r*perX,0,TAU);g.fill()}
+  g.restore()
+  // przy górnej krawędzi poświata gaśnie: wyżej powtarza się ostatni wiersz i byłoby widać pionową smugę
+  const [zenith,blue]=SKY.stops[0],fadeOut=g.createLinearGradient(0,0,0,Y(zenith-9)),cover=rgbParts(blue)
+  fadeOut.addColorStop(0,parts(cover));fadeOut.addColorStop(1,parts(cover,0))
+  g.fillStyle=fadeOut;g.fillRect(0,0,W,Y(zenith-9))
+  // puszyste obłoki: kłęby na płaskim spodzie, kremowe od góry, brzoskwiniowo-różowe od spodu;
+  // bez widocznych pociągnięć, bo na niebie są oglądane w dużym powiększeniu
+  const fluffy=(seed,warm)=>{const k=size,[t,tg]=surface(384*k,192*k),r=seeded(seed),base=150,lumps=[[192,base-46,62],[104,base-22,40],[282,base-26,46]]
+   for(let i=0;i<9;i++){const x=58+r()*268,rad=(22+r()*30)*(1.2-Math.abs(x-192)/230);lumps.push([x,base-rad*(.55+r()*.45),rad])}
+   const ball=(x,y,rad,col,core,alpha=1)=>{const grad=tg.createRadialGradient(x*k,y*k,0,x*k,y*k,rad*k)
+    grad.addColorStop(0,rgb(...col,alpha));grad.addColorStop(core,rgb(...col,alpha));grad.addColorStop(1,rgb(...col,0))
+    tg.fillStyle=grad;tg.fillRect((x-rad)*k,(y-rad)*k,2*rad*k,2*rad*k)}
+   for(const [x,y,rad] of lumps)ball(x,y,rad*1.08,[255,240,236],.74)
+   tg.globalCompositeOperation='source-atop'
+   const grad=tg.createLinearGradient(0,50*k,0,base*k)
+   grad.addColorStop(0,warm?'rgb(255,236,200)':'rgb(255,247,238)');grad.addColorStop(.55,warm?'rgb(255,214,186)':'rgb(250,226,234)');grad.addColorStop(1,warm?'rgb(232,154,162)':'rgb(188,170,222)')
+   tg.fillStyle=grad;tg.fillRect(0,0,t.width,t.height)
+   for(const [x,y,rad] of lumps.slice().sort((a,b)=>a[1]-b[1]))ball(x-rad*.16,y-rad*.3,rad*.82,warm?[255,242,214]:[255,252,246],.25,.72)
+   tg.globalCompositeOperation='destination-out'
+   const fade=tg.createLinearGradient(0,(base-12)*k,0,(base+10)*k);fade.addColorStop(0,'rgba(0,0,0,0)');fade.addColorStop(1,'rgba(0,0,0,1)')
+   tg.fillStyle=fade;tg.fillRect(0,(base-12)*k,t.width,t.height)
+   return t}
+  const shapes=[[11,29],[47,83]].map(seeds=>[fluffy(seeds[0],false),fluffy(seeds[1],true)])
+  // [azymut, wysokość środka, szerokość w stopniach, krycie, odbicie]
+  const cloudAt=([az,el,w,alpha=1,flip=false],n)=>{
+   const pw=w*1.12*perX,ph=w*.56*perY*(1+Math.tan(el*rad)**2)
+   g.save();g.globalAlpha=alpha;g.translate(X(az),Y(el));if(flip)g.scale(-1,1)
+   g.drawImage(shapes[n%2][Math.abs(az-SKY.azimuth)<28?1:0],-pw/2,-ph/2,pw,ph);g.restore()}
+  // niskie ławice za górami (widoczne w biegu) i duże obłoki wyżej (menu i meta)
+  ;[[-58,6,30],[-31,5.4,24,1,true],[-14,4.6,13,.85],[10,6.4,19],[27,4.4,22,.95,true],[52,7,30],[72,5,24]].forEach(cloudAt)
+  ;[[-68,17,26,.95],[-40,24,30,1,true],[-27,11.5,23],[5,13,17,.96,true],[19,23,30],[40,14,27,1,true],[62,25,28],[-4,32,22,.9],[34,34,20,.85,true],[-56,33,24,.85]].forEach(cloudAt)
+  // góry: dwa pasma, niżej w środku doliny (tam stoi zamek), dół tonie w mgiełce
+  const hill=t=>{const i=Math.floor(t),f=t-i,h=n=>{const s=Math.sin(n*127.1+31.7)*43758.5453;return s-Math.floor(s)}
+   return h(i)+(h(i+1)-h(i))*f*f*(3-2*f)}
+  const peak=t=>1-Math.abs(2*hill(t)-1) // ostre wierzchołki
+  const valley=az=>{const t=Math.max(0,Math.min(1,(Math.abs(az-2)-3)/21));return .3+.7*t*t*(3-2*t)}
+  const ranges=[
+   {height:az=>1.6+valley(az)*(1.3+1.6*peak(az*.11+3)+.45*peak(az*.43)),top:rgbParts(SKY.mountains[0]).map(v=>v*255),light:[255,216,196]},
+   {height:az=>.7+valley(az)*(.75+1.2*peak(az*.17+7)+.3*peak(az*.61+2)),top:rgbParts(SKY.mountains[1]).map(v=>v*255),light:[230,180,198]}]
+  for(const {height,top,light} of ranges){
+   const crest=[];for(let az=-side;az<=side;az+=.5)crest.push([az,height(az)])
+   const silhouette=()=>{g.beginPath();g.moveTo(0,H);for(const [az,el] of crest)g.lineTo(X(az),Y(el));g.lineTo(W,H);g.closePath()}
+   g.save();silhouette();g.clip()
+   for(let x=0;x<W;x+=16*size){
+    const az=((x+8*size)/W-.5)*2*side,horizon=horizonParts(az),near=Math.max(0,Math.cos((az-SKY.azimuth)*rad))**10
+    const body=mixed(top.map(v=>v/255),horizon,.05+.16*near)
+    const grad=g.createLinearGradient(0,Y(4.5),0,Y(-.5))
+    grad.addColorStop(0,parts(body));grad.addColorStop(.62,parts(mixed(body,horizon,.28)));grad.addColorStop(1,parts(horizon));g.fillStyle=grad;g.fillRect(x,0,16*size+1,H)}
+   // światło na zboczach zwróconych do słońca
+   for(let i=1;i<crest.length;i++){
+    const [a0,e0]=crest[i-1],[a1,e1]=crest[i],facing=(e1-e0)*(a0<SKY.azimuth?1:-1)
+    if(facing<=.02)continue
+    g.fillStyle=rgb(...light,Math.min(.5,facing*1.6))
+    g.beginPath();g.moveTo(X(a0),Y(e0));g.lineTo(X(a1),Y(e1));g.lineTo(X(a1),Y(e1-.9));g.lineTo(X(a0),Y(e0-.9));g.fill()}
+   g.restore()
+  }
+  // daleka, blada tęcza łukiem nad doliną, niknąca przy ziemi
+  const bow={az:-4,half:16,base:-1.5,top:8.2,band:.34}
+  g.lineCap='butt';g.lineWidth=bow.band*perY*1.15
+  const colours=[[255,120,140],[255,170,90],[255,226,110],[140,226,150],[110,196,255],[150,150,245],[190,140,240]]
+  colours.forEach((col,i)=>{
+   const apex=bow.top-i*bow.band,half=bow.half-i*.9,grad=g.createLinearGradient(0,Y(bow.top),0,Y(0))
+   grad.addColorStop(0,rgb(...col,.44));grad.addColorStop(.75,rgb(...col,.4));grad.addColorStop(1,rgb(...col,0))
+   g.strokeStyle=grad;g.beginPath()
+   for(let k=0;k<=96;k++){
+    const a=Math.PI*(1-k/96),x=X(bow.az+half*Math.cos(a)),y=Y(bow.base+(apex-bow.base)*Math.sin(a))
+    k?g.lineTo(x,y):g.moveTo(x,y)}
+   g.stroke()})
+  const t=texture(c,{repeat:false});t.generateMipmaps=false;t.minFilter=T.LinearFilter
+  return t
+ }
+
+ const made={grass:grass(),path:path(),detail:detail(),leaves:leaves(),decals:decals(),cloud:cloud(),bed:bed(),sky:sky(),made:true}
  const P=512*size,pathSlopes=tiled(new T.DataTexture(slopesFrom(pathHeight,P,P,2.6,1),P,P,T.RGFormat))
  const S=made.detail.image.width
  made.relief={layers:layers(S,made.detail.image.data),path:pathSlopes,waves:waves(128)}

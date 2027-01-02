@@ -244,7 +244,9 @@ function softLight(material,{rim=0,lift=0,flat=false,grain=1,pearl=0,satin=0,fur
    #endif`)
   shader.fragmentShader=f.replace('#include <opaque_fragment>',
    `{float edge=pow(1.0-saturate(dot(normal,normalize(vViewPosition))),3.0);
-   outgoingLight+=vec3(0.62,0.66,1.0)*edge*${rim.toFixed(2)}+diffuseColor.rgb*${lift.toFixed(2)};}
+   // obrys od strony słońca świeci ciepło, od strony nieba chłodno
+   float sunward=clamp(dot(normal,directionalLights[0].direction)*1.2+.55,0.,1.);
+   outgoingLight+=mix(vec3(.62,.66,1.0),vec3(1.35,.9,.55),sunward)*edge*${rim.toFixed(2)}*(1.+.5*sunward)+diffuseColor.rgb*${lift.toFixed(2)};}
    #include <opaque_fragment>`)}
  material.customProgramCacheKey=()=>'soft'+rim+','+lift+flat+grain+','+pearl+!!fur+gloss+','+polish+','+satin
  return material
@@ -301,7 +303,7 @@ function coat(rig){
  for(let i=0;i<b.col.length;i++)b.col[i]*=1-rig.coatShade[i/3|0]*(1-SHADE.tint[i%3])
  const g=skinned(b,{uv:p.uv})
  const {roughness,metalness,satin}=MATERIALS.unicorn.coat
- const material=softLight(new T.MeshStandardMaterial({vertexColors:true,roughness,metalness,color:0xefedf0}),{rim:.34,lift:.05,grain:.55,pearl:.62,satin,fur:furTexture()})
+ const material=softLight(new T.MeshStandardMaterial({vertexColors:true,roughness,metalness,color:0xeeebee}),{rim:.36,lift:.09,grain:.55,pearl:.55,satin,fur:furTexture()})
  material.normalScale.set(.3,.3)
  picture(HORSE_DATA.textures.coat,map=>{material.map=map;material.needsUpdate=true},true)
  // mapa nierówności doczytuje się później; słabszy telefon rysuje sierść bez niej

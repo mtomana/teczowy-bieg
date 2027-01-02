@@ -138,6 +138,9 @@ function lite(canvas,T){
   camera.updateMatrixWorld();m.copy(camera.matrixWorldInverse);focal=h*camera.projectionMatrix.elements[5]/2
   c.clearRect(0,0,w,h)
   let horizon=project(camera.position.x+camera.matrixWorld.elements[8]*-1000,0,camera.position.z-1000)[1]
+  // niebo w barwach późnego popołudnia, jak w widoku 3D: błękit przechodzący w brzoskwiniowy horyzont
+  const air=c.createLinearGradient(0,0,0,horizon)
+  air.addColorStop(0,'#74b2f2');air.addColorStop(.6,'#c6dcfb');air.addColorStop(1,'#f7d9d8');c.fillStyle=air;c.fillRect(0,0,w,horizon)
   c.fillStyle='#98d951';c.fillRect(0,horizon,w,h)
   for(let i=-5;i<6;i++){
    let x=w/2+(i+.4*sin(i+dist*.018))*h*.33
