@@ -34,6 +34,7 @@ const read = file => fs.readFileSync(path.join(__dirname,'../dist',file),'utf8')
 const game = read('game.js')
 vm.createContext(env)
 vm.runInContext(read('horse-data.js'), env)
+vm.runInContext(read('materials.js'), env)
 vm.runInContext(read('unicorn.js'), env)
 vm.runInContext(read('paint.js'), env)
 vm.runInContext(read('animation.js'), env)
@@ -199,9 +200,9 @@ const chunkMeshes=world.chunks.flatMap(c=>c.group.children)
 assert(world.chunks.every(c=>c.group.children[0].geometry.attributes.ground),'teren ma współrzędne drogi')
 assert(world.chunks.some(c=>c.leaves.length)&&world.chunks.some(c=>c.fine.length))
 const all=[];scene.traverse(o=>{if(o.isMesh)all.push(o)})
-// klucz shadera: painted = low,relief,wall,wind; earth = low,relief,wind; foliage = wind
+// klucz shadera: painted = pbr,low,relief,wall,wind; earth = low,relief,wind; foliage = wind
 const shaders=()=>all.flatMap(m=>[m.material].flat()).map(m=>/(painted|earth|foliage)([01]+)$/.exec(m.customProgramCacheKey?.()||''))
-  .filter(Boolean).map(([,kind,k])=>({relief:kind!=='foliage'&&k[1]==='1',wind:k.at(-1)==='1'}))
+  .filter(Boolean).map(([,kind,k])=>({relief:kind!=='foliage'&&k[kind==='painted'?2:1]==='1',wind:k.at(-1)==='1'}))
 const hardParts=pony.children.find(m=>m.isSkinnedMesh&&m.geometry.groups.length===3)
 assert(hardParts,'kopyta, rzęsy i róg to osobne grupy')
 setQuality('high')
@@ -223,12 +224,29 @@ let blocks=0,towers=0,moving=0
 for(const {geometry} of all){
   const {surf,sway,tower}=geometry.attributes
   if(tower)for(let i=0;i<tower.count;i++)if(tower.getZ(i)>0)towers++
-  if(surf)for(let i=0;i<surf.count;i++)if(surf.getX(i)===8)blocks++
+  if(surf)for(let i=0;i<surf.count;i++)if(surf.getX(i)%16===8)blocks++
   if(sway)for(let i=0;i<sway.count;i++){const v=sway.getX(i)
     assert(v>=0&&v<=.1,'wychylenie najwyżej 10 cm')
     if(v>0)moving++
-    if(surf&&!geometry.attributes.sway.isInstancedBufferAttribute&&[1,2,3,5,7,8].includes(surf.getX(i)))assert.equal(v,0,'kora, deski, skały, słupki i mur stoją')}}
+    if(surf&&!geometry.attributes.sway.isInstancedBufferAttribute&&[1,2,3,5,7,8].includes(surf.getX(i)%16))assert.equal(v,0,'kora, deski, skały, słupki i mur stoją')}}
 assert(blocks>0&&towers>0&&moving>0)
+// wykończenia: każda pozycja tabeli ma szorstkość i metaliczność, każdy surf wskazuje istniejącą
+const entries=o=>'roughness' in o?[o]:Object.values(o).flatMap(entries)
+assert(entries(MATERIALS).length>25&&entries(MATERIALS).every(m=>m.roughness>=0&&m.roughness<=1&&m.metalness>=0&&m.metalness<=1))
+assert.equal(finishTable.value.length,Object.keys(MATERIALS.world).length)
+const used=new Set
+for(const {geometry} of all){const surf=geometry.attributes.surf
+  if(surf)for(let i=0;i<surf.count;i++){const code=surf.getX(i),kind=code%16,finish=Math.floor(code/16)||kind
+    assert(kind<=8&&finish<finishTable.value.length,'nieznany surf '+code);used.add(Object.keys(MATERIALS.world)[finish])}}
+for(const name of ['bark','plank','stone','gold','crystal','roof','mushroom','glass','cloth','petal','paint'])assert(used.has(name),'brak wykończenia '+name)
+assert(MATERIALS.world.bark.roughness===1&&MATERIALS.ground.roughness===1,'kora i ziemia są matowe')
+assert(['gold','crystal'].every(n=>MATERIALS.world[n].reflect>=1&&MATERIALS.world[n].roughness<.3))
+assert(MATERIALS.stars.gold.metalness>.4&&MATERIALS.unicorn.horn.metalness>.4&&gold.color.getHex()!==blue.color.getHex())
+// mokro przy rzece liczy shader: jego zakręty muszą zgadzać się z drogą
+for(let d=-40;d<600;d+=7)assert(Math.abs(BENDS.reduce((x,[a,f])=>x+a*Math.sin(d*f),0)-path(d))<1e-9,'shader zna inną drogę')
+// zamek: na high błyszczące złocenia i okna, na low tani materiał
+assert(world.castle.material.isMeshStandardMaterial)
+setQuality('low');assert(world.castle.material.isMeshLambertMaterial);setQuality('high')
 // źdźbła i kwiaty są zakotwiczone przy ziemi
 for(const mesh of world.chunks.flatMap(c=>c.fine)){
   const {position,sway}=mesh.geometry.attributes

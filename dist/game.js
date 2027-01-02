@@ -8,7 +8,9 @@ scene.add(new T.HemisphereLight(0xfffaff,0xffddb5,1.96))
 const light=new T.DirectionalLight(0xfff2d6,2.1);light.position.set(-6,10,5);scene.add(light)
 const group=(parent,x=0,y=0,z=0)=>{let g=new T.Group();parent.add(g);g.position.set(x,y,z);return g}
 const mats=new Map(),sphere=new T.SphereGeometry(1,14,10)
-function material(col){if(!mats.has(col))mats.set(col,new T.MeshStandardMaterial({color:col,roughness:.82}));return mats.get(col)}
+// wykończenia (szorstkość, metaliczność, odbicia) są w materials.js
+const pbr=({roughness,metalness},rest)=>new T.MeshStandardMaterial({...rest,roughness,metalness})
+function material(col){if(!mats.has(col))mats.set(col,pbr(MATERIALS.other,{color:col}));return mats.get(col)}
 function obj(p,geo,col,x,y,z,w,h,d){
  const m=new T.Mesh(geo,col.isMaterial?col:material(col));m.position.set(x,y,z);m.scale.set(w,h,d);p.add(m);return m}
 function ball(p,col,...v){return obj(p,sphere,col,...v)}
@@ -52,8 +54,10 @@ if(!renderer.lite){
   for(const s of [-1,1])puffs.push([path(z)+s*7.3,.95,-z+.7,6,2.9,s>0],[path(z)+s*6,.35,-z+1.1,3.6,1.7,s<0])}
  world.clouds(puffs)}
 const starGeo=starGeometry()
-const gold=new T.MeshStandardMaterial({color:0xffc406,emissive:0xff8c00,emissiveIntensity:.39,metalness:.18,roughness:.36})
-const blue=new T.MeshStandardMaterial({color:0xff6288,emissive:0xff1746,emissiveIntensity:.34})
+// błyszczące gwiazdki: odbijają niebo i słońce, a świecenie własne pilnuje, żeby były dobrze widoczne
+const gold=shiny(pbr(MATERIALS.stars.gold,{color:0xffc406,emissive:0xff8c00,emissiveIntensity:.42}),MATERIALS.stars.gold.reflect)
+const blue=shiny(pbr(MATERIALS.stars.pink,{color:0xff6288,emissive:0xff1746,emissiveIntensity:.36}),MATERIALS.stars.pink.reflect)
+mats.set(0xfffcdd,pbr(MATERIALS.stars.dot,{color:0xfffcdd}))
 const collectibles=[]
 function newTrail(){
  const lanes=[0,-2.62,0,2.62,0,2.62,0,-2.62]

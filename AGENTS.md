@@ -33,12 +33,13 @@ Rozwijasz wyłącznie wersję 3D TPP. Właściciel chce poprawić grafikę i wra
 
 | Plik lub symbol | Rola |
 | --- | --- |
-| dist/index.html | HTML, CSS, HUD, ikony SVG, menu, przyciski dotykowe, podpis autora modelu. Ładuje skrypty klasyczne w kolejności three.min.js, lite.js, horse-data.js, unicorn.js, paint.js, animation.js, world.js, game.js. |
+| dist/index.html | HTML, CSS, HUD, ikony SVG, menu, przyciski dotykowe, podpis autora modelu. Ładuje skrypty klasyczne w kolejności three.min.js, lite.js, horse-data.js, materials.js, unicorn.js, paint.js, animation.js, world.js, game.js. |
+| dist/materials.js, MATERIALS, SURROUNDINGS, shiny | Jedna tabela szorstkości, metaliczności, odbić i wilgoci dla świata, jednorożca, gwiazdek, ziemi i wody. Otoczenie do odbić (niebo, drzewa, ziemia, słońce) liczone w shaderze, bez tekstur i bez scene.environment. |
 | assets/bay-horse-CC-BY-4.0.glb, tools/build-horse.js | Źródłowy model i konwerter (Node, meshoptimizer): redukcja trójkątów (dwa poziomy), barwy i cieniowanie, klipy ruchu, prowadnice grzywy, grzywki i rogu. Wynik: dist/horse-data.js, nie edytować ręcznie. |
 | dist/unicorn.js, horseRig, unicornModel | Szkielet z horse-data.js plus kości oddechu, dłuższego ogona, 6 pasm grzywy po 3 kości i powiek. Sześć SkinnedMesh na jednym Skeleton: sierść, detale (kopyta, rzęsy, róg, powieki), oczy, błysk w oku, grzywa, ogon. |
 | dist/unicorn.js, strandTexture, ribbon, maneLocks, forelock, tailLocks | Włosie: wstążki z teksturą cienkich włosów generowaną w kodzie; słabszy telefon rysuje tylko pasma podstawowe (setDrawRange). |
 | dist/unicorn.js, softLight, furTexture | Poświata na obrysie, perłowy połysk zależny od kąta, faktura krótkiej sierści i połysk wzdłuż włosów (bez połysku włosia i mapy nierówności na low). |
-| dist/paint.js, paintTextures | Malowane faktury: trawa (mnożnik barwy z koniczyną), ścieżka, szczegóły brył w 4 kanałach (kora, słoje, kamień, liście), atlas listowia, atlas naklejek na ziemię (ślady kopyt, kamyki, koniczyna, kwiaty) i chmura. Do tego relief (tylko high): warstwy nachyleń kory, słojów, kamienia, ciosów muru i liści, mapa normalnych ścieżki i fal wody, liczone z malowanej wysokości (slopesFrom). Własne ziarna losowe. Bez canvas (test w Node) zwraca puste faktury 1×1. |
+| dist/paint.js, paintTextures | Malowane faktury: trawa (mnożnik barwy z koniczyną), ścieżka, szczegóły brył w 4 kanałach (kora, słoje, kamień, liście), atlas listowia, atlas naklejek na ziemię (ślady kopyt, kamyki, koniczyna, kwiaty) i chmura. Do tego relief (tylko high): warstwy nachyleń kory, słojów, kamienia, ciosów muru i liści, mapa normalnych ścieżki i fal wody, liczone z malowanej wysokości (slopesFrom), oraz dno rzeki (bed). Własne ziarna losowe. Bez canvas (test w Node) zwraca puste faktury 1×1. |
 | dist/unicorn.js, starGeometry | Wspólna pulchna geometria gwiazdek. |
 | dist/animation.js, ponyAnimator | Wywoływana z render: galop i kłus z klipów modelu z kopytami przyklejonymi do drogi (STRIDE, TROT, stance), IK nóg, skok (tabela JUMP) i lądowanie, sprężyny grzywy, ogona i uszu, mruganie, oddech, życie na postoju, hamowanie, obrót, wspięcie i radość po mecie. Wyłącznie wygląd. |
 | dist/animation.js, PARTY | Oś czasu po mecie w sekundach; korzystają z niej animacja i kamera w game.js. |
@@ -79,6 +80,10 @@ Obserwacje z uruchomienia w Chromium 1 stycznia 2027, przed zmianami graficznymi
 - Etap 3, mapy normalnych, woda i wiatr: rzeźba kory, desek, skał, ścieżki i muru zamku (ciosy ze spoinami), spiralny złoty róg, wypolerowane kopyta, woda z falami w trzech skalach (zmarszczki, nurt, łagodna fala) i kołyszące się rośliny. Wszystko droższe tylko na high; low nie ma map normalnych ani wiatru, ma prostą wodę i matowy róg. Mechanika i kamera bez zmian.
 - Koszt po etapie 3: high do około 295 tys. trójkątów i 119 wywołań, low około 224 tys. i 99. Faktury świata około 8,8 MB na high (low około 2,1 MB). Generowanie faktur około 90 ms (przy czterokrotnie spowolnionym procesorze około 400 ms), DOMContentLoaded około 335 ms (1,25 s). Płynności na prawdziwym telefonie nie zmierzono.
 
+- Etap 4, wykończenia: każda powierzchnia ma własną szorstkość i metaliczność (materials.js). Złocenia, róg, gwiazdki i kryształy odbijają otoczenie, sierść ma satynowy połysk z delikatną tęczą, włosie jedwabisty w dwóch pasach; trawa, ziemia i kora są matowe; skały, deski, słupki i płoty przy rzece i wodospadach są mokre; przez wodę widać dno (przezroczystość udawana w shaderze, bez sortowania), fale są spokojniejsze. Mechanika i kamera bez zmian.
+- Koszt po etapie 4: trójkąty i wywołania bez zmian (high 295 tys. i 119, low 224 tys. i 99). Faktury świata około 9,1 MB na high (low 2,1 MB). Czas wczytania bez zmian; klatka high w programowym GPU około 3% droższa. Płynności na telefonie nie zmierzono.
+- W WebGL 1 koń nie rysuje się już od biblioteki Three.js r160 (textureSize w shaderze szkieletu), także przed etapem 4; świat się kompiluje.
+
 ## Propozycja kolejności kroków
 
 Lista nie jest zatwierdzonym zleceniem. Każdy krok wymaga osobnego polecenia właściciela.
@@ -108,6 +113,8 @@ Lista nie jest zatwierdzonym zleceniem. Każdy krok wymaga osobnego polecenia w�
 - Każda nowa bryła w world.js powinna dostać właściwy numer surf; bryły doklejaj przez insert, bo put gubi surf, a karty liści trzeba skopiować osobno (zob. kinds.island i zamek).
 - Włosie i sierść oceniaj z bliska po zmianach skali faktur: UV sierści powtarza się około 5 razy na metr.
 - Faktury sprawdzaj w przeglądarce: test w Node ich nie rysuje i nie kompiluje shaderów. Po zmianie shaderów otwórz ?quality=high i ?quality=low i sprawdź konsolę.
+- Numer surf to faktura (0–8) plus 16 razy numer wykończenia z MATERIALS.world; bez dopłaty wykończenie ma numer faktury (`look('gold')` dodaje dopłatę). Czytaj fakturę jako surf % 16. Pierwszych dziewięciu pozycji tabeli nie przestawiaj.
+- Mokro liczy shader z własnej kopii zakrętów drogi (BENDS w world.js); po zmianie path() popraw je (test to sprawdza).
 - Wiatr: atrybut sway to wychylenie w metrach (najwyżej 0,1); kora, deski, skały, słupki i mur muszą mieć 0, a rośliny 0 u podstawy. Zegary windTime i time zawijają się, więc częstotliwości w shaderach dobieraj tak jak w komentarzach, żeby nie było skoku.
 - Rzut mapy normalnych zależy od surf i osi instancji; DataTexture nie odwraca wierszy jak płótno, więc mapę nakładaną na barwę z canvas trzeba odwrócić (jak pathHeight). Obiekty przełączane między poziomami dodawaj przez tiers.
 - Tryb uproszczony rysuje konia z punktów przyczepionych do kości (horseShapes w lite.js). Po zmianie proporcji modelu popraw te punkty.

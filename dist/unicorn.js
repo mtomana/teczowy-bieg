@@ -153,9 +153,10 @@ function part(p){
 
 // --- materiały: delikatna poświata na obrysie, żeby biała sierść miała bryłę ---
 // pearl: siła perłowego połysku zależnego od kąta patrzenia; fur: faktura krótkiej sierści;
-// gloss: połysk biegnący w poprzek włosów (anizotropowy), liczony bez dodatkowych atrybutów;
-// polish: gładka, wypolerowana powierzchnia (róg, kopyta): odbicie nieba i ziemi plus miękki błysk
-function softLight(material,{rim=0,lift=0,flat=false,grain=1,pearl=0,fur=null,gloss=0,polish=0}={}){
+// satin: miękki, satynowy połysk sierści z delikatną tęczą (kolor zostaje biały);
+// gloss: jedwabisty połysk biegnący w poprzek włosów (anizotropowy, dwa pasy), bez dodatkowych atrybutów;
+// polish: gładka, wypolerowana powierzchnia (róg, kopyta): odbicie otoczenia (materials.js) plus miękki błysk
+function softLight(material,{rim=0,lift=0,flat=false,grain=1,pearl=0,satin=0,fur=null,gloss=0,polish=0}={}){
  material.onBeforeCompile=shader=>{
   let f=shader.fragmentShader
   if(fur){shader.uniforms.furMap={value:fur}
@@ -167,22 +168,35 @@ function softLight(material,{rim=0,lift=0,flat=false,grain=1,pearl=0,fur=null,gl
    vec3 hue=.5+.5*cos(6.2832*(vec3(0.,.33,.67)+facing*1.5+vViewPosition.x*.35+vViewPosition.y*.55));
    outgoingLight*=mix(vec3(1.),.8+.42*hue,${pearl.toFixed(2)}*(1.-.55*facing));}
    #include <opaque_fragment>`)
-  if(polish)f=f.replace('#include <opaque_fragment>',`{vec3 eye=normalize(vViewPosition),mirror=reflect(-eye,normal);
-   float up=(vec4(mirror,0.)*viewMatrix).y,facing=saturate(dot(normal,eye));
-   vec3 around=mix(vec3(.5,.34,.24),vec3(.72,.85,1.),smoothstep(-.3,.4,up));
-   outgoingLight=mix(outgoingLight,around,(.1+.6*pow(1.-facing,3.))*${polish.toFixed(2)});
+  if(satin)f=f.replace('#include <opaque_fragment>',`{vec3 eye=normalize(vViewPosition);
+   float facing=saturate(dot(normal,eye)),toSun=saturate(dot(normal,normalize(directionalLights[0].direction+eye)));
+   float sheen=pow(1.-facing,1.7)*.46+pow(toSun,7.)*.3;
+   vec3 hue=.5+.5*cos(6.2832*(vec3(0.,.33,.67)+facing*1.3+toSun*.7+vViewPosition.y*.4));
+   outgoingLight=mix(outgoingLight,max(outgoingLight,mix(vec3(.88),hue,.68))+.04,sheen*${satin.toFixed(2)});}
+   #include <opaque_fragment>`)
+  if(polish)f=f.replace('#include <common>','#include <common>\n'+SURROUNDINGS).replace('#include <opaque_fragment>',
+   `{vec3 eye=normalize(vViewPosition),mirror=reflect(-eye,normal);
+   float facing=saturate(dot(normal,eye));
+   vec3 around=surroundings((vec4(mirror,0.)*viewMatrix).xyz,roughnessFactor);
+   // lakier na kopytach miesza się z odbiciem, metal rogu odbija otoczenie w swojej barwie
+   outgoingLight=mix(outgoingLight,around,(.08+.55*pow(1.-facing,3.))*(1.-metalnessFactor)*${polish.toFixed(2)});
+   // metal błyszczy tylko tam, gdzie jest złoty: jasna nasada rogu nie świeci na biało
+   float gilt=metalnessFactor>.5?.2+.8*clamp((diffuseColor.r-diffuseColor.b)*2.5,0.,1.):1.;
+   outgoingLight+=around*material.specularColor*metalnessFactor*gilt*${polish.toFixed(2)};
    float spot=max(dot(mirror,normalize(vec3(-.45,.36,.82))),0.);
-   outgoingLight+=vec3(1.,.96,.9)*(pow(spot,28.)*1.15+pow(spot,6.)*.16)*${polish.toFixed(2)};}
+   outgoingLight+=vec3(1.,.96,.9)*(pow(spot,28.)*.75+pow(spot,6.)*.1)*gilt*${polish.toFixed(2)};}
    #include <opaque_fragment>`)
   if(gloss)f=f.replace('#include <opaque_fragment>',`#ifdef USE_MAP
    {vec3 dp1=dFdx(-vViewPosition),dp2=dFdy(-vViewPosition);vec2 du1=dFdx(vMapUv),du2=dFdy(vMapUv);
    vec3 along=normalize(dp2*du1.x-dp1*du2.x+vec3(0.,1e-8,0.));
    float strand=texture2D(map,vMapUv).g-.55;
    // kierunek z pochodnych jest stały w trójkącie, więc rzutujemy go na gładką normalną
-   along=normalize(along-normal*dot(along,normal)+normal*strand*.9);
-   float th=dot(along,normalize(directionalLights[0].direction+normalize(vViewPosition)));
-   float sine=sqrt(max(0.,1.-th*th));
-   outgoingLight+=(pow(sine,30.)*vec3(.16)+pow(sine,8.)*diffuseColor.rgb*.24)*${gloss.toFixed(2)}*(.5+strand);
+   along=normalize(along-normal*dot(along,normal)+normal*strand*.6);
+   vec3 halfway=normalize(directionalLights[0].direction+normalize(vViewPosition));
+   // jedwab: wąski jasny pas i szerszy w barwie włosa, przesunięte wzdłuż pasma
+   float a=dot(normalize(along+normal*.16),halfway),b=dot(normalize(along-normal*.24),halfway);
+   float first=pow(sqrt(max(0.,1.-a*a)),90.),second=pow(sqrt(max(0.,1.-b*b)),20.);
+   outgoingLight+=(first*vec3(.34)+second*diffuseColor.rgb*.5)*${gloss.toFixed(2)}*(.55+strand);
    outgoingLight*=.9+strand*.35;}
    #endif
    #include <opaque_fragment>`)
@@ -196,7 +210,7 @@ function softLight(material,{rim=0,lift=0,flat=false,grain=1,pearl=0,fur=null,gl
    `{float edge=pow(1.0-saturate(dot(normal,normalize(vViewPosition))),3.0);
    outgoingLight+=vec3(0.62,0.66,1.0)*edge*${rim.toFixed(2)}+diffuseColor.rgb*${lift.toFixed(2)};}
    #include <opaque_fragment>`)}
- material.customProgramCacheKey=()=>'soft'+rim+','+lift+flat+grain+','+pearl+!!fur+gloss+','+polish
+ material.customProgramCacheKey=()=>'soft'+rim+','+lift+flat+grain+','+pearl+!!fur+gloss+','+polish+','+satin
  return material
 }
 function picture(uri,apply,colour){
@@ -221,7 +235,8 @@ function coat(rig){
    pairs.push([i,w-moved],[breath,moved])}
   weigh(b,pairs)}
  const g=skinned(b,{uv:p.uv})
- const material=softLight(new T.MeshStandardMaterial({vertexColors:true,roughness:.5,metalness:0,color:0xefedf0}),{rim:.38,lift:.06,grain:.55,pearl:.62,fur:furTexture()})
+ const {roughness,metalness,satin}=MATERIALS.unicorn.coat
+ const material=softLight(new T.MeshStandardMaterial({vertexColors:true,roughness,metalness,color:0xefedf0}),{rim:.34,lift:.05,grain:.55,pearl:.62,satin,fur:furTexture()})
  material.normalScale.set(.3,.3)
  picture(HORSE_DATA.textures.coat,map=>{material.map=map;material.needsUpdate=true},true)
  // mapa nierówności doczytuje się później; słabszy telefon rysuje sierść bez niej
@@ -271,15 +286,16 @@ function details(rig){
  copy(HORSE_DATA.lashes);eyelids(b,rig);const skin=b.idx.length
  horn(b,rig)
  const geo=skinned(b);geo.addGroup(0,hoofs,0);geo.addGroup(hoofs,skin-hoofs,1);geo.addGroup(skin,b.idx.length-skin,2)
- const surface=(roughness,metalness,options,extra)=>softLight(new T.MeshStandardMaterial({vertexColors:true,roughness,metalness,...extra}),options)
- const matt=surface(.28,.18,{rim:.16,lift:.06})
- const polished=[surface(.17,.06,{rim:.14,lift:.05,polish:.62}),matt,surface(.24,.32,{rim:.12,lift:.08,polish:.5},{emissive:0x3a2400})]
+ const surface=({roughness,metalness},options,extra)=>softLight(new T.MeshStandardMaterial({vertexColors:true,roughness,metalness,...extra}),options)
+ const {hoof,lashes,horn:gilt}=MATERIALS.unicorn
+ const matt=surface(lashes,{rim:.16,lift:.06})
+ const polished=[surface(hoof,{rim:.14,lift:.05,polish:.62*hoof.reflect}),matt,surface(gilt,{rim:.12,lift:.08,polish:gilt.reflect},{emissive:0x4a2e00})]
  const mesh=skinnedMesh(rig,geo,polished)
  return quality=>{mesh.material=quality==='low'?matt:polished}
 }
 function eyes(rig){
  const p=part(HORSE_DATA.eyes)
- const material=new T.MeshStandardMaterial({color:0x8b7480,roughness:.06,metalness:.1})
+ const material=new T.MeshStandardMaterial({color:0x8b7480,...MATERIALS.unicorn.eye})
  picture(HORSE_DATA.textures.eye,map=>{material.map=map;material.needsUpdate=true},true)
  skinnedMesh(rig,skinned({pos:p.pos,norm:p.norm,col:p.col,idx:p.lods[0],si:p.si,sw:p.sw},{uv:p.uv}),material)
  // błysk w oku: to on sprawia, że spojrzenie jest żywe
@@ -470,7 +486,8 @@ function hair(rig){
  const strands=strandTexture()
  // słabszy telefon: włosie bez połysku liczonego dla każdego piksela
  const [material,simple]=[1,0].map(gloss=>{
-  const m=softLight(new T.MeshStandardMaterial({vertexColors:true,roughness:.42,metalness:.05,side:T.DoubleSide,alphaTest:.4}),{rim:.14,lift:.2,flat:true,gloss})
+  const {roughness,metalness,silk}=MATERIALS.unicorn.hair
+  const m=softLight(new T.MeshStandardMaterial({vertexColors:true,roughness,metalness,side:T.DoubleSide,alphaTest:.4}),{rim:.14,lift:.2,flat:true,gloss:gloss*silk})
   m.alphaToCoverage=true;m.map=strands;return m})
  // grzywa z grzywką i ogon to jedna siatka; słabszy telefon rysuje tylko pasma podstawowe
  const make=()=>({pos:[],norm:[],col:[],uv:[],idx:[],si:[],sw:[]})

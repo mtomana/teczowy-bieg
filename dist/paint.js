@@ -29,7 +29,7 @@ function paintTextures(size=1){
   t.generateMipmaps=true;t.anisotropy=4;t.needsUpdate=true;return t}
  if(typeof document==='undefined'||!document.createElement){
   const flat=new T.DataArrayTexture(new Uint8Array(5*4).fill(128),1,1,5);flat.needsUpdate=true
-  return {grass:blank(),path:blank(),detail:blank(),leaves:blank(),decals:blank(),cloud:blank(),made:false,
+  return {grass:blank(),path:blank(),detail:blank(),leaves:blank(),decals:blank(),cloud:blank(),bed:blank(),made:false,
    relief:{layers:flat,path:blank(),waves:blank()}}}
 
  const seeded=n=>()=>(n=n*16807%2147483647)/2147483647
@@ -168,6 +168,28 @@ function paintTextures(size=1){
       dab(h,a,b,(2+r()*4)*k,(1.5+r()*3)*k,light?'rgba(255,255,255,.16)':'rgba(0,0,0,.18)')})}
     x+=w}}
   return {albedo:grey(g,S),height:grey(h,S)}
+ }
+
+ // --- dno rzeki widoczne przez wodę: piasek ze zmarszczkami, otoczaki i kępy glonów ---
+ function bed(){
+  const S=256*size,k=size,[c,g]=surface(S),r=seeded(6151)
+  g.fillStyle=rgb(212,188,138);g.fillRect(0,0,S,S)
+  for(let i=0;i<60;i++){const x=r()*S,y=r()*S,rad=(16+r()*40)*k,light=r()<.5
+   wrap(x,y,rad,S,S,(a,b)=>wash(g,a,b,rad,light?rgb(244,224,176,.5):rgb(160,132,92,.45)))}
+  for(let i=0;i<260;i++){const x=r()*S,y=r()*S,len=(8+r()*18)*k
+   wrap(x,y,len,S,S,(a,b)=>stroke(g,a,b,(r()-.5)*.5,len,(1.5+r()*2.5)*k,r()<.5?rgb(250,234,190,.35):rgb(150,120,82,.25),(r()-.5)*6*k))}
+  for(let i=0;i<5;i++){const x=r()*S,y=r()*S
+   for(let j=0;j<18;j++){const px=x+(r()-.5)*30*k,py=y+(r()-.5)*30*k,len=(6+r()*10)*k
+    wrap(px,py,len,S,S,(a,b)=>stroke(g,a,b,r()*TAU,len,(2+r()*3)*k,rgb(86,128,72,.4)))}}
+  const stones=[[176,146,112],[142,122,104],[214,184,138],[170,122,90],[128,116,104],[196,160,112]]
+  for(let i=0;i<190;i++){
+   const x=r()*S,y=r()*S,rx=(1.8+Math.pow(r(),2.4)*7)*k,turn=r()*TAU,col=stones[(r()*6)|0]
+   const edge=Array.from({length:7},(_,j)=>{const a=turn+j/7*TAU,d=rx*(.72+r()*.45);return [Math.cos(a)*d,Math.sin(a)*d*.75]})
+   const pebble=(a,b,color)=>{g.fillStyle=color;g.beginPath()
+    for(let j=0;j<7;j++){const p=edge[j],q=edge[(j+1)%7];g.quadraticCurveTo(a+p[0],b+p[1],a+(p[0]+q[0])/2,b+(p[1]+q[1])/2)}g.fill()}
+   wrap(x,y,rx*2,S,S,(a,b)=>{pebble(a+rx*.2,b+rx*.3,rgb(96,70,44,.4));pebble(a,b,rgb(...col,.92))
+    dab(g,a-rx*.18,b-rx*.18,rx*.4,rx*.26,rgb(244,220,176,.28),turn)})}
+  return texture(c) // bez zamiany przestrzeni barw: shader wody robi to sam
  }
 
  // --- warstwy do map normalnych (tylko mocniejszy sprzęt): 0 kora, 1 słoje, 2 kamień, 3 ciosy muru,
@@ -376,7 +398,7 @@ function paintTextures(size=1){
   return texture(c,{colour:true,repeat:false})
  }
 
- const made={grass:grass(),path:path(),detail:detail(),leaves:leaves(),decals:decals(),cloud:cloud(),made:true}
+ const made={grass:grass(),path:path(),detail:detail(),leaves:leaves(),decals:decals(),cloud:cloud(),bed:bed(),made:true}
  const P=512*size,pathSlopes=tiled(new T.DataTexture(slopesFrom(pathHeight,P,P,2.6,1),P,P,T.RGFormat))
  const S=made.detail.image.width
  made.relief={layers:layers(S,made.detail.image.data),path:pathSlopes,waves:waves(128)}
