@@ -43,6 +43,97 @@ function lite(canvas,T){
    rect(a+.25,5.2,z,.5,.9,i%2?'#fffaf0':'#6a3f8f')}
   for(const s of [-1,1]){for(let i=0;i<6;i++)rect(x+s*4.55,i,z,.4,1,i%2?'#fffaf0':'#ff6fae');orb(x+s*4.55,6.4,z,.45,.45,'#ffc42e')}
  }
+ // --- koń: smukłe bryły rozpięte na kościach szkieletu, malowane od najdalszej ---
+ let shapes=null,shadowLocal=null
+ function horseShapes(){
+  const bone=name=>horse.bones[horse.id[name]]
+  // punkt przyczepiony do kości: położenie w pozycji wiązania i promień w metrach
+  const point=(name,x,y,z,r)=>{const a=horse.at[horse.id[name]];return {bone:bone(name),local:new T.Vector3(x-a.x,y-a.y,z-a.z),r,x:0,y:0,k:0}}
+  const joint=(name,r,dy=0)=>{const a=horse.at[horse.id[name]];return point(name,a.x,a.y+dy,a.z,r)}
+  const list=[],shape=(chains,fill,edge,bias=0)=>list.push({chains,fill,edge,bias,depth:0})
+  for(const side of ['L','R']){
+   const s=side==='L'?-1:1
+   for(const [leg,top] of [['Front_',.14],['Hind_',.19]]){
+    const hoof=horse.at[horse.id[leg+'Hoof_'+side]]
+    shape([[joint(leg+'Upper_'+side,top),joint(leg+'Lower_'+side,.082),joint(leg+'Cannon_'+side,.06),joint(leg+'Hoof_'+side,.055)]],'#eee8f0','#9d8ba8')
+    shape([[point(leg+'Hoof_'+side,hoof.x,.15,hoof.z,.06),point(leg+'Hoof_'+side,hoof.x,.06,hoof.z-.04,.085)]],'#eab5c6','#a9687f',.02)}
+   shape([[point('Head',s*.08,2.3,-1.46,.045),point('Head',s*.13,2.48,-1.45,.008)]],'#f4eef4','#9d8ba8')}
+  shape([
+   [point('Hips',0,1.47,.62,.33),point('Hips',0,1.42,.32,.38),point('Spine',0,1.38,-.08,.36),point('Chest',0,1.4,-.5,.37),point('Chest',0,1.36,-.72,.3)],
+   [point('Chest',0,1.5,-.72,.28),point('Neck2',0,1.82,-1.08,.21),point('Neck3',0,2.07,-1.25,.17),point('Head',0,2.2,-1.43,.15)],
+   [point('Head',0,2.17,-1.5,.15),point('Head',0,1.93,-1.7,.11),point('Head',0,1.75,-1.84,.08)]],'#f5f0f6','#9d8ba8')
+  shape([[point('Head',0,2.33,-1.57,.035),point('Head',0,2.82,-1.93,.004)]],'#ffd978','#b98a2e',.06)
+  // oczy widać tylko z tej strony, po której są
+  const eyes=HORSE_DATA.eye.map(e=>point('Head',e.centre[0]*1.5,e.centre[1],e.centre[2],.04))
+  // grzywa: pasma wzdłuż łańcuszków kości i grzywka
+  const mane=[],stroke=(points,hue,bias)=>mane.push({points,color:'#'+rainbow(hue).getHexString(),bias,depth:0})
+  const crest=crestLine(),last=HORSE_DATA.crest.length-1
+  for(let k=0;k<MANE_CHAINS;k++){
+   const st=(k+.5)/MANE_CHAINS*last,c=crest(st),names=[0,1,2].map(j=>'Mane'+k+'_'+j)
+   for(let n=0;n<3;n++){
+    const dz=(n-1)*.09,low=c.left[3]
+    stroke([point(maneCarrier(st),c.top.x,c.top.y+.04,c.top.z+dz,.05),point(names[0],c.left[1].x-.07,c.left[1].y,c.left[1].z+dz,.075),
+     point(names[1],c.left[2].x-.09,c.left[2].y,c.left[2].z+dz+.04,.06),point(names[2],low.x-.1,low.y-.16-.05*n,low.z+dz+.18,.012)],k*.95+n*.25,.05)}}
+  for(let n=0;n<3;n++){const s=n-1
+   stroke([point('Head',0,2.34,-1.48,.04),point('Head',s*.1,2.33,-1.62,.04),point('Head',s*.17,2.1,-1.72,.008)],n*.8,.08)}
+  const tail=[],names=[1,2,3,4,5,6,7].map(i=>'Tail'+i)
+  for(let n=0;n<11;n++){
+   const angle=n*2.4,spread=n?.14:0,sx=Math.sin(angle)*spread,sz=Math.cos(angle)*spread*.6,r=[.05,.08,.11,.12,.11,.09,.06]
+   const points=names.map((name,i)=>{const a=horse.at[horse.id[name]],w=Math.min(1,i/2.5);return point(name,a.x+sx*w,a.y+sz*w*.4,a.z+sz*w,r[i])})
+   points.push(point('Tail7',sx*.5,TAIL_TIP[0]+(n%3)*.09,TAIL_TIP[1]+sz,.01))
+   tail.push({points,color:'#'+rainbow(n*.62).getHexString(),bias:0,depth:0})}
+  return {list,eyes,strokes:[...mane,...tail]}
+ }
+ const spot=new T.Vector3()
+ // rzut punktu kości na ekran; k = piksele na metr (0, gdy za kamerą)
+ function place(p){
+  spot.copy(p.local).applyMatrix4(p.bone.matrixWorld).applyMatrix4(m)
+  if(spot.z>-.35){p.k=0;return 0}
+  p.k=-focal/spot.z;p.x=w/2+spot.x*p.k;p.y=h/2-spot.y*p.k
+  return -spot.z
+ }
+ // stożkowaty odcinek z okrągłymi końcami
+ function capsule(a,b,ra,rb){
+  if(!a.k||!b.k)return
+  const dx=b.x-a.x,dy=b.y-a.y,len=Math.hypot(dx,dy),turn=Math.atan2(dy,dx),lean=len>Math.abs(ra-rb)?Math.acos((ra-rb)/len):0
+  if(!lean){const big=ra>rb?a:b;c.moveTo(big.x+Math.max(ra,rb),big.y);c.arc(big.x,big.y,Math.max(ra,rb),0,2*Math.PI);return}
+  c.moveTo(a.x+Math.cos(turn+lean)*ra,a.y+Math.sin(turn+lean)*ra)
+  c.arc(a.x,a.y,ra,turn+lean,turn-lean+2*Math.PI)
+  c.arc(b.x,b.y,rb,turn-lean,turn+lean);c.closePath()
+ }
+ function solid(chains,color,grow){
+  c.fillStyle=color
+  for(const chain of chains)for(let i=1;i<chain.length;i++){
+   const a=chain[i-1],b=chain[i];c.beginPath();capsule(a,b,a.r*a.k+grow,b.r*b.k+grow);c.fill()}
+ }
+ const byDepth=(a,b)=>b.depth-a.depth
+ let order=null
+ function drawHorse(){
+  shapes??=horseShapes()
+  pony.updateMatrixWorld(true)
+  const p=project(pony.position.x,.03,pony.position.z)
+  if(p){c.fillStyle='#975d374a';c.beginPath();c.ellipse(p[0],p[1],p[2]*.62,p[2]*.34,0,0,2*Math.PI);c.fill()}
+  order??=[...shapes.list,...shapes.strokes]
+  for(const s of shapes.list){let sum=0,n=0;for(const chain of s.chains)for(const q of chain){sum+=place(q);n++}s.depth=sum/n-s.bias}
+  for(const s of shapes.strokes){let sum=0;for(const q of s.points)sum+=place(q);s.depth=sum/s.points.length-s.bias}
+  order.sort(byDepth)
+  const left=place(shapes.eyes[0]),right=place(shapes.eyes[1])
+  for(const s of order){
+   if(s.chains){
+    solid(s.chains,s.edge,1.2);solid(s.chains,s.fill,0)
+    // oczy zaraz po głowie, żeby przykryły je grzywa i to, co bliżej
+    if(s.chains.length===3){
+     const q=shapes.eyes[left<right?0:1]
+     const head=s.chains[2][0]
+     if(q.k&&Math.min(left,right)<place(head)){
+      c.fillStyle='#2a1720';c.beginPath();c.ellipse(q.x,q.y,q.k*.045,q.k*.035,0,0,2*Math.PI);c.fill()
+      c.fillStyle='#fff';c.beginPath();c.arc(q.x-q.k*.012,q.y-q.k*.012,q.k*.012,0,2*Math.PI);c.fill()}}
+   }else{
+    c.fillStyle=s.color
+    const q=s.points
+    for(let i=1;i<q.length;i++){c.beginPath();capsule(q[i-1],q[i],q[i-1].r*q[i-1].k,q[i].r*q[i].k);c.fill()}}
+  }
+ }
  function render(){
   camera.updateMatrixWorld();m.copy(camera.matrixWorldInverse);focal=h*camera.projectionMatrix.elements[5]/2
   c.clearRect(0,0,w,h)
@@ -97,22 +188,7 @@ function lite(canvas,T){
    c.lineWidth=max(1,k*.078);c.lineJoin='round';poly(points,s.up?'#ff5587':'#ffc315');c.strokeStyle='#fff4a8';c.stroke()
    blob(x-k*.13,y-k*.16,k*.088,k*.088,'#fffad1')
   }
-  const commands=[]
-  function part(x,y,z,a,b,col,angle=0){
-   let p=project(x,y,z);if(!p)return
-   commands.push({k:p[2],fn:()=>blob(p[0],p[1],a*p[2],b*p[2],col,angle)})
-  }
-  pony.updateMatrixWorld(true)
-  let p=project(pony.position.x,.03,pony.position.z)
-  c.fillStyle='#975d374a';c.beginPath();c.ellipse(p[0],p[1],p[2]*.78,p[2]*.27,0,0,2*pi);c.fill()
-  for(let q of liteParts){
-   let center=q.center.clone().applyMatrix4(q.group.matrixWorld)
-   part(center.x,center.y,center.z,q.r[0],q.r[1],q.col,q.a)
-  }
-  for(let l of legs)for(let child of l.children){
-   let center=child.getWorldPosition(new T.Vector3())
-   part(center.x,center.y,center.z,.17,child.geometry===cyl?.13:.455,child.geometry===cyl?'#ff5aa8':'#fdf6f8',.42*l.rotation.x)}
-  for(let o of commands.sort((a,b)=>a.k-b.k))o.fn()
+  drawHorse()
   for(let s of sparks)if(s.visible)orb(s.position.x,s.position.y,s.position.z,.081,.081,'#fffda6')
  }
  return {render,setSize(x,y){w=canvas.width=Math.floor(x*ratio);h=canvas.height=Math.floor(y*ratio)},setPixelRatio(x){ratio=Math.min(x,1.35)},lite:true}

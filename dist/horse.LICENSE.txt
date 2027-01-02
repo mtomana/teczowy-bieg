@@ -1,0 +1,7 @@
+horse-data.js zawiera przerobiony model „Bay Horse” by vinish.dev
+(https://vinish.dev/free-3d-models/), licencja Creative Commons Attribution 4.0
+(https://creativecommons.org/licenses/by/4.0/).
+
+Zmiany: mniej trójkątów, inne barwy i cieniowanie, bez podków, grzywy i ogona,
+nieco większe oczy, próbkowane klipy ruchu. Autor modelu nie firmuje tej przeróbki.
+Model udostępniono bez gwarancji (punkt 5 licencji).
