@@ -40,71 +40,144 @@ function icosphere(detail){
  return balls[detail]={v,f}
 }
 
+// --- wiatr: łagodne kołysanie liczone w shaderze wierzchołków ---
+// p w układzie świata; atrybut sway to wychylenie w metrach (0 = stoi), faza zależy od miejsca.
+// Częstotliwości razy 200 są całkowite, więc zegar zawija się co 400π s bez skoku.
+const WIND=`uniform float windTime;
+vec2 wind(vec3 p){float gust=.65+.35*sin(windTime*.55+p.x*.09+p.z*.06);
+ return gust*vec2(sin(windTime*1.45+p.x*.55+p.z*.35)+.3*sin(windTime*3.1+p.x*.7+p.z*1.3),.55*sin(windTime*1.15+p.z*.5-p.x*.25));}
+`
+// zamiast project_vertex: przesunięcie już po ustawieniu instancji (siatki kawałków stoją w zerze)
+const swayed=offset=>`vec4 mvPosition=vec4(transformed,1.);
+#ifdef USE_INSTANCING
+mvPosition=instanceMatrix*mvPosition;
+#endif
+${offset}
+mvPosition=modelViewMatrix*mvPosition;gl_Position=projectionMatrix*mvPosition;`
+// nachylenie rzeźby (w układzie widoku) odchyla normalną
+const tilt=slope=>`#include <normal_fragment_maps>
+{vec3 lean=${slope};normal=normalize(normal-(lean-normal*dot(normal,lean)));}`
+const SLOPE='vec2 slopeOf(vec2 rg){return (rg*255.-128.)/127.;}\n'
+
 // --- faktury na materiałach ---
 // Bryły mają atrybut surf, który mówi, który kanał faktury szczegółów nałożyć i w którą stronę
 // biegną słoje: 0 tynk (delikatnie), 1 kora, 2 deska wzdłuż z, 3 kamień, 4 listowie,
-// 5 deska wzdłuż x, 6 dalekie pagórki, 7 słupek (słoje pionowe).
-function painted(material,textures,low){
+// 5 deska wzdłuż x, 6 dalekie pagórki, 7 słupek (słoje pionowe), 8 ciosy muru zamku.
+// relief: mapy normalnych z warstw paint.js, rzutowane z tych samych trzech stron co barwa.
+// wall: mur zamku; atrybut tower (x, z, promień) rozwija ciosy wokół wież. wind: zegar wiatru.
+function painted(material,textures,{low=false,relief=false,wall=false,wind=null}={}){
  material.onBeforeCompile=shader=>{
-  shader.uniforms.detailMap={value:textures.detail}
-  shader.vertexShader='attribute float surf;varying float vSurf;varying vec3 vPaint;varying vec3 vPaintN;\n'+
-   shader.vertexShader.replace('#include <begin_vertex>','#include <begin_vertex>\nvSurf=surf;vPaint=position;vPaintN=normal;')
-  const sample=low?`vec2 uv=n.y>.65?p.xz:vec2(p.x+p.z,p.y);
-   float d=dot(texture2D(detailMap,uv*sc),mask);`:`vec3 w=n*n;w*=w;w/=w.x+w.y+w.z+1e-4;
-   float d=dot(texture2D(detailMap,p.zy*sc)*w.x+texture2D(detailMap,p.xz*sc)*w.y+texture2D(detailMap,p.xy*sc)*w.z,mask);`
-  shader.fragmentShader='uniform sampler2D detailMap;varying float vSurf;varying vec3 vPaint;varying vec3 vPaintN;\n'+
-   shader.fragmentShader.replace('#include <color_fragment>',`#include <color_fragment>
+  if(relief)shader.uniforms.reliefMap={value:textures.relief.layers}
+  else shader.uniforms.detailMap={value:textures.detail}
+  if(wind)shader.uniforms.windTime=wind
+  let v='attribute float surf;varying float vSurf;varying vec3 vPaint;varying vec3 vPaintN;\n'
+  let begin='#include <begin_vertex>\nvSurf=surf;vPaint=position;vPaintN=normal;'
+  let f='varying float vSurf;varying vec3 vPaint;varying vec3 vPaintN;\n'
+  if(relief){
+   v+='varying vec3 vAxisX;varying vec3 vAxisY;varying vec3 vAxisZ;\n'
+   // osie bryły widziane z kamery: działają też dla obróconych instancji
+   begin+=`
+   {mat3 axes=mat3(modelViewMatrix);
+   #ifdef USE_INSTANCING
+   axes=axes*mat3(instanceMatrix);
+   #endif
+   vAxisX=normalize(axes[0]);vAxisY=normalize(axes[1]);vAxisZ=normalize(axes[2]);}`
+   f+='uniform mediump sampler2DArray reliefMap;varying vec3 vAxisX;varying vec3 vAxisY;varying vec3 vAxisZ;\n'+SLOPE
+  }else f+='uniform sampler2D detailMap;\n'
+  if(wall){v+='attribute vec3 tower;varying vec3 vTower;\n';f+='varying vec3 vTower;\n';begin+='\nvTower=tower;'}
+  shader.vertexShader=v+(wind?'attribute float sway;\n'+WIND:'')+shader.vertexShader.replace('#include <begin_vertex>',begin)
+  if(wind)shader.vertexShader=shader.vertexShader.replace('#include <project_vertex>',swayed('mvPosition.xz+=wind(mvPosition.xyz)*sway;'))
+  const sample=relief?`vec3 w=n*n;w*=w;w/=w.x+w.y+w.z+1e-4;
+   float layer=k==1.?0.:(k==2.||k==5.||k==7.)?1.:(k==4.||k==6.)?4.:2.;
+   vec3 sx=texture(reliefMap,vec3(p.zy*sc,layer)).rgb,sy=texture(reliefMap,vec3(p.xz*sc,layer)).rgb,sz=texture(reliefMap,vec3(p.xy*sc,layer)).rgb;
+   float d=sx.b*w.x+sy.b*w.y+sz.b*w.z;
+   vec2 gx=slopeOf(sx.rg),gy=slopeOf(sy.rg),gz=slopeOf(sz.rg);
+   vec3 slope=vec3(0.,gx.y,gx.x)*w.x+vec3(gy.x,0.,gy.y)*w.y+vec3(gz.x,gz.y,0.)*w.z;
+   if(k==3.)d=mix(d,texture(reliefMap,vec3((p.xy+p.zz*.6)*1.5,2.)).b,.4);
+   if(k==2.)slope=slope.xzy;else if(k==5.)slope=slope.yxz;
+   paintSlope=slope*(k==1.?2.1:(k==2.||k==5.||k==7.)?1.7:k==3.?1.05:k==0.?.14:0.);
+   ${wall?`if(k==8.){ // ciosy: u biegnie dookoła wieży albo wzdłuż ściany, v w górę
+    vec3 along;float u;
+    if(vTower.z>0.){vec2 q=vPaint.xz-vTower.xy;float a=atan(q.x,q.y);u=a*vTower.z;along=vec3(cos(a),0.,-sin(a));}
+    else{along=normalize(cross(normalize(vPaintN),vec3(0.,1.,0.))+vec3(1e-5,0.,0.));u=dot(vPaint,along);}
+    vec3 block=texture(reliefMap,vec3(u*.42,vPaint.y*.42,3.)).rgb;vec2 g=slopeOf(block.rg);
+    d=block.b;paintSlope=(along*g.x+vec3(0.,g.y,0.));}`:''}`
+  :low?`vec2 uv=n.y>.65?p.xz:vec2(p.x+p.z,p.y);
+   float d=dot(texture2D(detailMap,uv*sc),mask);
+   if(k==3.||k==8.)d=clamp((d-.5)*1.6+.5,0.,1.);`:`vec3 w=n*n;w*=w;w/=w.x+w.y+w.z+1e-4;
+   float d=dot(texture2D(detailMap,p.zy*sc)*w.x+texture2D(detailMap,p.xz*sc)*w.y+texture2D(detailMap,p.xy*sc)*w.z,mask);
+   if(k==3.)d=mix(d,texture2D(detailMap,(p.xy+p.zz*.6)*1.5).b,.4);`
+  shader.fragmentShader=f+shader.fragmentShader.replace('#include <color_fragment>',`#include <color_fragment>
+   vec3 paintSlope=vec3(0.);
    {float k=floor(vSurf+.5);
    vec3 p=vPaint,n=abs(normalize(vPaintN));
    if(k==2.){p=p.xzy;n=n.xzy;}else if(k==5.){p=p.yxz;n=n.yxz;}
    vec4 mask=k==1.?vec4(1,0,0,0):(k==2.||k==5.||k==7.)?vec4(0,1,0,0):(k==4.||k==6.)?vec4(0,0,0,1):vec4(0,0,1,0);
-   float sc=k==1.?1.1:(k==2.||k==5.||k==7.)?.85:k==3.?.6:k==4.?.75:k==6.?2.4:.3;
+   float sc=k==1.?1.1:(k==2.||k==5.||k==7.)?.85:(k==3.||k==8.)?.6:k==4.?.75:k==6.?2.4:.3;
    ${sample}
-   ${low?'':'if(k==3.)d=mix(d,texture2D(detailMap,(p.xy+p.zz*.6)*1.5).b,.4);'}
-   if(k==3.)d=clamp((d-.5)*1.6+.5,0.,1.);
-   float amp=k==0.?.42:k==6.?.55:1.;
+   ${low?'':'if(k==3.)d=clamp((d-.5)*1.6+.5,0.,1.);'}
+   float amp=k==0.?.42:k==6.?.55:k==8.?.6:1.;
    // cienie chłodne, światła ciepłe: jak farby, nie jak brud
    diffuseColor.rgb*=mix(vec3(1.),mix(vec3(.5,.47,.68),vec3(1.5,1.4,1.17),d),amp);}`)
+  if(relief)shader.fragmentShader=shader.fragmentShader.replace('#include <normal_fragment_maps>',
+   tilt('vAxisX*paintSlope.x+vAxisY*paintSlope.y+vAxisZ*paintSlope.z'))
  }
- material.customProgramCacheKey=()=>'painted'+(low?'-low':'')
+ material.customProgramCacheKey=()=>'painted'+[low,relief,wall,!!wind].map(Number).join('')
  return material
 }
-// ziemia: trawa i ścieżka w jednym materiale, z poszarpaną, wydeptaną krawędzią
-function earth(material,textures,low){
+// ziemia: trawa i ścieżka w jednym materiale, z poszarpaną, wydeptaną krawędzią.
+// relief: mapa normalnych ścieżki (kamyki, koleiny); wind: przez łąkę przechodzą delikatne podmuchy.
+function earth(material,textures,{low=false,relief=false,wind=null}={}){
  material.onBeforeCompile=shader=>{
   shader.uniforms.grassMap={value:textures.grass};shader.uniforms.pathMap={value:textures.path}
+  if(relief)shader.uniforms.pathNormal={value:textures.relief.path}
+  if(wind)shader.uniforms.windTime=wind
   shader.vertexShader='attribute vec3 ground;varying vec3 vGround;varying vec2 vSpot;\n'+
    shader.vertexShader.replace('#include <begin_vertex>','#include <begin_vertex>\nvGround=ground;vSpot=position.xz;')
   shader.fragmentShader='uniform sampler2D grassMap;uniform sampler2D pathMap;varying vec3 vGround;varying vec2 vSpot;\n'+
+   (relief?'uniform sampler2D pathNormal;\n'+SLOPE:'')+(wind?'uniform float windTime;\n':'')+
    shader.fragmentShader.replace('#include <color_fragment>',`#include <color_fragment>
+   float dirt=0.;vec2 dirtUv=vec2(vGround.x/8.8+.5,vGround.y/8.8);
    {vec3 blade=texture2D(grassMap,vSpot*.23).rgb;
    ${low?'vec3 far=blade.brg;':'vec3 far=texture2D(grassMap,vSpot*.029+vec2(.37,.11)).rgb;'}
-   vec3 dirt=texture2D(pathMap,vec2(vGround.x/8.8+.5,vGround.y/8.8)).rgb;
+   vec3 soil=texture2D(pathMap,dirtUv).rgb;
    float a=abs(vGround.x),grassy=vGround.z;
    float ragged=a+(far.r-.5)*${low?'.9':'2.4'}+(blade.g-.5)*1.1;
    float edge=(1.-smoothstep(3.85,4.25,ragged))*grassy;
    vec3 meadow=diffuseColor.rgb*pow(blade*2.,vec3(1.6))${low?'':'*mix(vec3(1.),far*2.,.85)'};
    meadow=mix(diffuseColor.rgb*(.5+blade),meadow,grassy);
    meadow*=1.-.17*smoothstep(5.4,4.2,ragged)*grassy;
-   float rim=edge*(1.-edge)*4.;
-   diffuseColor.rgb=mix(meadow,dirt*vec3(.95,.91,.88),edge)*(1.-.22*rim);}`)
+   ${wind?'meadow*=1.+.07*grassy*(blade.r-.35)*2.*sin(windTime*1.45+vSpot.x*.55+vSpot.y*.35+far.g*5.);':''}
+   float rim=edge*(1.-edge)*4.;dirt=edge;
+   diffuseColor.rgb=mix(meadow,soil*vec3(.95,.91,.88),edge)*(1.-.22*rim);}`)
+  if(relief)shader.fragmentShader=shader.fragmentShader.replace('#include <normal_fragment_maps>',
+   tilt('(viewMatrix*vec4(slopeOf(texture2D(pathNormal,dirtUv).rg).x,0.,-slopeOf(texture2D(pathNormal,dirtUv).rg).y,0.)).xyz*dirt*1.7'))
  }
- material.customProgramCacheKey=()=>'earth'+(low?'-low':'')
+ material.customProgramCacheKey=()=>'earth'+[low,relief,!!wind].map(Number).join('')
  return material
 }
 // karty listowia: instancje z własnym kafelkiem atlasu i normalną skierowaną na zewnątrz korony
-function foliage(textures){
+function foliage(textures,{wind=null}={}){
  const material=new T.MeshLambertMaterial({map:textures.leaves,alphaTest:.45,emissive:0x0d1406})
  material.alphaToCoverage=true
  material.onBeforeCompile=shader=>{
   shader.vertexShader='attribute vec2 tile;attribute vec3 outward;\n'+shader.vertexShader
    .replace('#include <uv_vertex>','#include <uv_vertex>\nvMapUv=uv*.5+tile;')
    .replace('#include <defaultnormal_vertex>','vec3 transformedNormal=normalize(normalMatrix*outward);')
+  if(wind){shader.uniforms.windTime=wind
+   // cała kępa kołysze się razem z koroną (góra bardziej), a liście lekko drżą
+   shader.vertexShader='attribute float sway;\n'+WIND+shader.vertexShader.replace('#include <project_vertex>',swayed(
+    `vec3 centre=instanceMatrix[3].xyz;
+    mvPosition.xz+=wind(centre)*sway*mix(.45,1.,position.y+.5);
+    mvPosition.y+=sin(windTime*3.4+centre.x*5.+centre.z*3.)*position.x*sway*.7;`))}
  }
+ material.customProgramCacheKey=()=>'foliage'+Number(!!wind)
  return material
 }
 // słabszy telefon: faktury o połowie rozdzielczości (zwalnia pamięć karty graficznej)
 function shrink(textures){
+ // mapy normalnych nie są rysowane na low: zwalniamy pamięć karty (wrócą, gdyby były potrzebne)
+ textures.relief.layers.dispose();textures.relief.path.dispose()
  if(!textures.made||textures.small)return
  textures.small=true
  for(const t of [textures.grass,textures.path]){
@@ -118,7 +191,7 @@ function shrink(textures){
  t.dispose();t.image={data:half,width:w,height:w};t.needsUpdate=true
 }
 
-function buildWorld(scene,textures=paintTextures()){
+function buildWorld(scene,textures=paintTextures(),relief=true){
  let seed=4321
  const rand=()=>(seed=(seed*16807)%2147483647)/2147483647
  const between=(a,b)=>a+(b-a)*rand()
@@ -128,14 +201,15 @@ function buildWorld(scene,textures=paintTextures()){
  const TAU=Math.PI*2,up=V(0,1,0)
  const root=new T.Group();scene.add(root)
  const solid={vertexColors:true}
- const std=painted(new T.MeshStandardMaterial({...solid,roughness:.86,metalness:0}),textures,false)
- const cheap=painted(new T.MeshLambertMaterial(solid),textures,true)
- const soil=earth(new T.MeshStandardMaterial({...solid,roughness:.93,metalness:0}),textures,false)
- const soilCheap=earth(new T.MeshLambertMaterial(solid),textures,true)
- const leafMat=foliage(textures)
+ const time={value:0},windTime={value:0}
+ // mocniejszy sprzęt: mapy normalnych i wiatr; słabszy telefon: tańsze materiały bez nich
+ const std=painted(new T.MeshStandardMaterial({...solid,roughness:.86,metalness:0}),textures,{relief,wind:windTime})
+ const cheap=painted(new T.MeshLambertMaterial(solid),textures,{low:true})
+ const soil=earth(new T.MeshStandardMaterial({...solid,roughness:.93,metalness:0}),textures,{relief,wind:windTime})
+ const soilCheap=earth(new T.MeshLambertMaterial(solid),textures,{low:true})
+ const leafMat=foliage(textures,{wind:windTime}),leafCheap=foliage(textures)
  const decalMat=new T.MeshLambertMaterial({map:textures.decals,vertexColors:true,transparent:true,depthWrite:false,alphaTest:.04,
   polygonOffset:true,polygonOffsetFactor:-2,polygonOffsetUnits:-2})
- const time={value:0}
 
  // --- pomocnicze bryły ---
  const mix=(a,b,t)=>a.clone().lerp(b,Math.max(0,Math.min(1,t)))
@@ -145,10 +219,23 @@ function buildWorld(scene,textures=paintTextures()){
  const fill=(b,to)=>{b.surf??=[];while(b.surf.length<to)b.surf.push(0)}
  const tag=(b,from,surf)=>{fill(b,from);for(let i=from;i<b.pos.length/3;i++)b.surf[i]=surf}
  const surfaced=(b,surf,build)=>{const from=b.pos.length/3;build();tag(b,from,surf)}
+ // wychylenie na wietrze dla wierzchołków dodanych od pozycji from; weight(y) w metrach
+ const fillSway=(b,to)=>{b.sway??=[];while(b.sway.length<to)b.sway.push(0)}
+ const swaying=(b,from,weight)=>{fillSway(b,from);for(let i=from;i<b.pos.length/3;i++)b.sway[i]=weight(b.pos[i*3+1])}
+ // deska ze ściętymi górnymi krawędziami (płaskie ścianki), żeby każda czytała się osobno
+ function plank(w,h,d,c){
+  const ring=(y,i)=>[[-w/2+i,y,-d/2+i],[w/2-i,y,-d/2+i],[w/2-i,y,d/2-i],[-w/2+i,y,d/2-i]]
+  const low=ring(-h/2,0),mid=ring(h/2-c,0),top=ring(h/2,c),pos=[]
+  const face=(a,b,e,f)=>pos.push(...a,...b,...e,...a,...e,...f)
+  face(top[0],top[3],top[2],top[1]);face(low[0],low[1],low[2],low[3])
+  for(let i=0;i<4;i++){const j=(i+1)%4;face(low[i],mid[i],mid[j],low[j]);face(mid[i],top[i],top[j],mid[j])}
+  const g=new T.BufferGeometry();g.setAttribute('position',new T.Float32BufferAttribute(pos,3));g.computeVertexNormals();return g
+ }
  // doklejenie gotowej bryły razem z jej numerami powierzchni
  function insert(b,geo,color,at){
-  const from=b.pos.length/3,surf=geo.attributes.surf;fill(b,from);put(b,geo,color,at)
+  const from=b.pos.length/3,{surf,sway}=geo.attributes;fill(b,from);fillSway(b,from);put(b,geo,color,at)
   if(surf)for(let i=0;i<surf.count;i++)b.surf.push(surf.getX(i))
+  if(sway)for(let i=0;i<sway.count;i++)b.sway.push(sway.getX(i))
  }
  // pofałdowana kula, jaśniejsza od góry
  function blob(b,[x,y,z],[rx,ry,rz],top,bottom=top,{lump=0,nu=8,nv=12,surf=0}={}){
@@ -194,22 +281,27 @@ function buildWorld(scene,textures=paintTextures()){
   surfaced(b,surf,()=>sweep(b,points.map(p=>V(...p)),{out,radius:u=>r0+(r1-r0)*u,color:C(color),seg,around}))
  const box=(b,x,y,z,w,h,d,color,rx=0,ry=0,rz=0,surf=0)=>surfaced(b,surf,()=>put(b,new T.BoxGeometry(w,h,d),C(color),matrix(x,y,z,1,1,1,rx,ry,rz)))
  const finish=b=>{const g=geometry(b.pos,b.norm,b.col,b.idx);fill(b,b.pos.length/3)
-  g.setAttribute('surf',new T.Float32BufferAttribute(b.surf,1));return g}
+  g.setAttribute('surf',new T.Float32BufferAttribute(b.surf,1))
+  fillSway(b,b.pos.length/3);g.setAttribute('sway',new T.Float32BufferAttribute(b.sway,1))
+  if(b.tower){while(b.tower.length<b.pos.length)b.tower.push(0);g.setAttribute('tower',new T.Float32BufferAttribute(b.tower,3))}
+  return g}
  const make=fn=>{const b=bag();b.cards=[];fn(b);const g=finish(b);g.userData.cards=b.cards;return g}
 
  // --- karty listowia: kępy liści, igieł, kwiatów i jabłek z atlasu ---
  const LEAF=0,NEEDLE=1,BLOSSOM=2,FRUIT=3
  // point i out w układzie bryły; face to strona, w którą patrzy płaszczyzna karty
- const card=(b,point,out,face,size,color,tile,roll=0)=>b.cards.push({point,out,face,size,color,tile,roll})
+ const card=(b,point,out,face,size,color,tile,roll=0,sway=0)=>b.cards.push({point,out,face,size,color,tile,roll,sway})
  // równomiernie rozłożone kierunki na kuli
  const around=(i,n,turn)=>{const y=1-(i+.5)/n*1.7,r=Math.sqrt(Math.max(0,1-y*y)),a=i*2.399963+turn;return V(Math.cos(a)*r,y,Math.sin(a)*r)}
  // korona z kłębów: ciemniejsze wnętrze z fakturą liści i karty, które dają postrzępiony obrys
- function crown(b,clumps,{top,bottom,per=1,flower=0,flowerColour=0xffffff,fruit=0,core=.72,detail=1,rough=.4}){
+ function crown(b,clumps,{top,bottom,per=1,flower=0,flowerColour=0xffffff,fruit=0,core=.72,detail=1,rough=.4,sway=.075}){
   const hi=C(top),lo=C(bottom),bloom=C(flowerColour)
   const ys=clumps.map(c=>c[1]),low=Math.min(...ys)-1,high=Math.max(...ys)+1
   clumps.forEach(([x,y,z,r],n)=>{
    const inner=mix(lo,hi,(y-low)/(high-low)*.8)
+   const from=b.pos.length/3
    lumpy(b,[x,y,z],[r*core,r*core*.9,r*core],u=>mix(inner.clone().multiplyScalar(.72),inner,u.y*.6+.5),{detail,rough,surf:4})
+   swaying(b,from,h=>sway*ease(0,2.5,h))
    const count=Math.round(r*r*7.5*per)
    for(let i=0;i<count;i++){
     const u=around(i,count,n*1.9),p=V(x+u.x*r*.84,y+u.y*r*.76,z+u.z*r*.84)
@@ -218,7 +310,7 @@ function buildWorld(scene,textures=paintTextures()){
     const face=u.clone().add(V(hash3(p.z,p.x,p.y)-.5,hash3(p.y,p.z,p.x)-.3,jitter-.5).multiplyScalar(.9)).normalize()
     const special=flower&&u.y>-.35&&i%flower===1?BLOSSOM:fruit&&i%fruit===2&&u.y<.6?FRUIT:LEAF
     card(b,p.addScaledVector(u,special===FRUIT?r*.17:0),u.clone().add(V(0,.35,0)).normalize(),face,
-     r*(special===FRUIT?.6:1.02+jitter*.3),special===FRUIT?C(0xffffff):special===BLOSSOM?mix(bloom,c,.18):c,special,(jitter-.5)*2.4)}
+     r*(special===FRUIT?.6:1.02+jitter*.3),special===FRUIT?C(0xffffff):special===BLOSSOM?mix(bloom,c,.18):c,special,(jitter-.5)*2.4,sway*ease(0,2.5,p.y))}
   })
  }
  // pień z nabiegami korzeni i konary sięgające w koronę
@@ -246,14 +338,16 @@ function buildWorld(scene,textures=paintTextures()){
    const hi=C(0x6fd6a2),lo=C(0x17685f)
    for(let t=0;t<6;t++){
     const y=1.75+t*.78,r=1.72-t*.25,c=mix(lo,hi,t/6),count=10-t
+    const from=b.pos.length/3
     surfaced(b,4,()=>lathe(b,[0,y-.35,0],[[0,.05],[r*.72,0],[r*.34,.5],[0,1.05]],9,(i)=>mix(c.clone().multiplyScalar(.6),c,i/3)))
+    swaying(b,from,()=>.008+t*.007)
     for(let i=0;i<count;i++){
      const a=i/count*TAU+t*.9,out=V(Math.cos(a),0,Math.sin(a)),jitter=hash3(a,t,r)
      const face=out.clone().add(V(0,.75+jitter*.3,0)).normalize()
-     card(b,V(out.x*r*.62,y+(jitter-.5)*.22,out.z*r*.62),out.clone().add(V(0,.8,0)).normalize(),face,r*(1.2+jitter*.3),mix(c,hi,jitter*.6).multiplyScalar(1.55),NEEDLE,(jitter-.5)*.5)}}
-   for(let i=0;i<5;i++)card(b,V(0,6.15+(i%2)*.1,0),V(Math.cos(i*2.5),.7,Math.sin(i*2.5)).normalize(),V(Math.cos(i*1.25),.15,Math.sin(i*1.25)).normalize(),.75,C(0x8fe6b4).multiplyScalar(1.4),NEEDLE)}),
+     card(b,V(out.x*r*.62,y+(jitter-.5)*.22,out.z*r*.62),out.clone().add(V(0,.8,0)).normalize(),face,r*(1.2+jitter*.3),mix(c,hi,jitter*.6).multiplyScalar(1.55),NEEDLE,(jitter-.5)*.5,.02+t*.01)}}
+   for(let i=0;i<5;i++)card(b,V(0,6.15+(i%2)*.1,0),V(Math.cos(i*2.5),.7,Math.sin(i*2.5)).normalize(),V(Math.cos(i*1.25),.15,Math.sin(i*1.25)).normalize(),.75,C(0x8fe6b4).multiplyScalar(1.4),NEEDLE,0,.085)}),
   bush:make(b=>{
-   crown(b,[[0,.46,0,.62],[-.58,.28,.14,.42],[.58,.32,-.12,.46]],{top:0xa9e266,bottom:0x2c8f58,flower:5,flowerColour:0xffd9ef,per:3,core:.8})}),
+   crown(b,[[0,.46,0,.62],[-.58,.28,.14,.42],[.58,.32,-.12,.46]],{top:0xa9e266,bottom:0x2c8f58,flower:5,flowerColour:0xffd9ef,per:3,core:.8,sway:.085})}),
   mushrooms:make(b=>{
    for(const [x,z,k,cap,tilt] of [[0,0,1,0xff4f6d,0],[.5,.22,.65,0xb06cf0,-.18],[-.36,.4,.48,0xffa63d,.2]]){
     const m=bag(),white=C(0xfff3e0)
@@ -267,18 +361,21 @@ function buildWorld(scene,textures=paintTextures()){
    const hues=[0xff6fae,0xfff08a,0xffffff,0xb98cff,0xff8a5c,0x6fd0ff]
    for(let i=0;i<3;i++){
     const a=i*2.4,r=.14+.2*i,x=Math.cos(a)*r,z=Math.sin(a)*r*.9,h=.22+.16*((i*3)%4)/3
+    const from=b.pos.length/3
     tube(b,[[x,-.02,z],[x+.02,h*.6,z],[x,h,z+.02]],.02,.015,0x4fa84a,V(1,0,0),2,3)
     const petal=C(hues[(i*2+1)%6]),core=C(i===1?0xff9f1c:0xffd12e)
     // pięć płatków: pofalowany krążek lekko pochylony do kamery
     grid(b,2,10,(u,t,ring,j)=>{
      const rr=ring?(ring>1?.16*(j%2?.6:1):.06):0,y=ring>1?.01:.03
      const px=Math.cos(t)*rr,pz=Math.sin(t)*rr
-     return [V(x+px,h+y*1.4+pz*-.3,z+pz+.02),ring>1?petal:core]})}}),
+     return [V(x+px,h+y*1.4+pz*-.3,z+pz+.02),ring>1?petal:core]})
+    swaying(b,from,y=>.05*Math.pow(clamp01(y/h),1.6))}}),
   tuft:make(b=>{
    for(let i=0;i<7;i++){
     const a=i*2.4,r=.04+.035*i,h=.22+.04*(i%3)*2
     const cone=new T.ConeGeometry(.045,h,3,1,true);cone.translate(0,h/2,0)
-    put(b,cone,C(i%2?0x74c247:0xa8e25e),matrix(Math.cos(a)*r,-.02,Math.sin(a)*r,1,1,1,Math.sin(a)*.35,0,-Math.cos(a)*.35))}}),
+    put(b,cone,C(i%2?0x74c247:0xa8e25e),matrix(Math.cos(a)*r,-.02,Math.sin(a)*r,1,1,1,Math.sin(a)*.35,0,-Math.cos(a)*.35))}
+   swaying(b,0,y=>.085*Math.pow(clamp01(y/.36),1.6))}),
   fence:make(b=>{ // jedno przęsło długości 2 m wzdłuż osi z; drewno lekko krzywe
    surfaced(b,7,()=>lathe(b,[0,0,0],[[.105,-.1],[.084,.34],[.093,.78],[.112,.82],[.085,.93],[0,.97]],7,(i)=>C(i>3?0xd9a469:0xb57b49)))
    tube(b,[[0,.38,0],[.028,.35,-.65],[-.012,.365,-1.35],[0,.36,-2]],.052,.048,0xcd9560,up,5,6,2)
@@ -300,7 +397,7 @@ function buildWorld(scene,textures=paintTextures()){
    rock(b,[.92,.18,.34],[.6,.48,.55],{light:0xc0b4ae})
    rock(b,[-.8,.1,.46],[.45,.34,.42],{light:0xd9cabb})
    for(let i=0;i<9;i++){const a=i*.75,u=V(Math.cos(a),.5,Math.sin(a)).normalize()
-    card(b,V(u.x*1.25,.12,u.z*1.1),u,u,.55,C(i%3?0x8fd455:0x66b84c).multiplyScalar(1.4),i%4===1?BLOSSOM:LEAF,(i%3-1)*.5)}}),
+    card(b,V(u.x*1.25,.12,u.z*1.1),u,u,.55,C(i%3?0x8fd455:0x66b84c).multiplyScalar(1.4),i%4===1?BLOSSOM:LEAF,(i%3-1)*.5,.03)}}),
  }
  kinds.grove=make(b=>{ // trzy dalekie drzewa w jednej siatce
   for(const [x,z,k,top,bottom,flower] of [[0,0,1.1,0xb4e65a,0x2f8a58,0],[1.8,-3.6,.9,0xffc6e0,0xc9508f,2],[-1.2,3.4,1,0x7fe0c0,0x1f7a73,0]]){
@@ -325,7 +422,7 @@ function buildWorld(scene,textures=paintTextures()){
    put(b,new T.TorusGeometry(.32,.07,6,18),C(0xfffaf0),matrix(...at(0,0,.07),1,1,1,0,a,0))
    box(b,...at(0,0,.09),.6,.05,.04,0xfffaf0,0,a);box(b,...at(0,0,.09),.05,.6,.04,0xfffaf0,0,a)
    box(b,...at(0,-.43,.13),.72,.17,.22,0xa5643f,0,a,0,7)
-   for(let i=-1;i<2;i++)card(b,V(...at(i*.22,-.28,.24)),V(Math.sin(a),.6,Math.cos(a)).normalize(),V(Math.sin(a),.35,Math.cos(a)).normalize(),.34,C(i?0xffa8cf:0xfff3b0),BLOSSOM,i)}
+   for(let i=-1;i<2;i++)card(b,V(...at(i*.22,-.28,.24)),V(Math.sin(a),.6,Math.cos(a)).normalize(),V(Math.sin(a),.35,Math.cos(a)).normalize(),.34,C(i?0xffa8cf:0xfff3b0),BLOSSOM,i,.012)}
  }
  kinds.cottageRed=make(b=>cottage(b,0xf25f6b,0xffedd0))
  kinds.cottagePurple=make(b=>cottage(b,0x8f6fe0,0xffe0ea))
@@ -335,7 +432,7 @@ function buildWorld(scene,textures=paintTextures()){
   const woods=[0xd99a60,0xc0804c,0xcf9058,0xe0a86c,0xb9774a]
   for(let i=0;i<20;i++){
    const x=-SPAN+(i+.5)*SPAN/10,slope=Math.atan((arch(x+.05)-arch(x-.05))*10),j=hash3(i,3,7),k=hash3(i,11,5)
-   box(b,x,arch(x)+(j-.5)*.03,(k-.5)*.12,SPAN/10-.055,.11,2.12+(j-.5)*.16,woods[(i*3+(j>.6?1:0))%5],0,(k-.5)*.035,slope,2)
+   surfaced(b,2,()=>put(b,plank(SPAN/10-.055,.11,2.12+(j-.5)*.16,.028),C(woods[(i*3+(j>.6?1:0))%5]),matrix(x,arch(x)+(j-.5)*.03,(k-.5)*.12,1,1,1,0,(k-.5)*.035,slope)))
    for(const z of [-.82,.82])box(b,x,arch(x)+.06+(j-.5)*.03,z,.05,.02,.05,0x6a4030,0,0,slope)} // kołki
   const xs=[-1,-.66,-.33,0,.33,.66,1].map(s=>s*SPAN)
   for(const z of [-1.02,1.02]){
@@ -351,7 +448,7 @@ function buildWorld(scene,textures=paintTextures()){
    const hi=C(0xa9e05c),lo=C(0x3f9a52)
    lumpy(b,[x,y,z],[r*.86,r*.26,r*.86],u=>mix(lo,hi,u.y*.7+.2),{rough:.3,surf:4})
    for(let i=0;i<13;i++){const a=i*.52+x,k=i%4===3?.4:.9,u=V(Math.cos(a)*k,.6,Math.sin(a)*k).normalize()
-    card(b,V(x+u.x*r,y+.2,z+u.z*r),u,u,r*.8,mix(lo,hi,.4+(i%3)*.3).multiplyScalar(1.5),i%7===3?BLOSSOM:LEAF,(i%3-1)*.6)}}
+    card(b,V(x+u.x*r,y+.2,z+u.z*r),u,u,r*.8,mix(lo,hi,.4+(i%3)*.3).multiplyScalar(1.5),i%7===3?BLOSSOM:LEAF,(i%3-1)*.6,.04)}}
   for(let i=0;i<7;i++)rock(b,[2.7+Math.sin(i*2.1)*.4,-.24,Math.cos(i*2.4)*1.05],[.34,.26,.34],{detail:0,light:0xe6edf6,dark:0x93a7c4,cover:1.5})})
  kinds.island=make(b=>{
   grid(b,8,18,(u,a)=>{ // skalisty, poszarpany spód
@@ -362,7 +459,7 @@ function buildWorld(scene,textures=paintTextures()){
   const hi=C(0xb6e862),lo=C(0x4aa257)
   lumpy(b,[0,0,0],[2.9,.55,2.6],u=>mix(lo,hi,u.y*.7+.35),{detail:2,rough:.14,surf:4})
   for(let i=0;i<20;i++){const a=i/20*TAU,u=V(Math.cos(a),.45,Math.sin(a)).normalize()
-   card(b,V(u.x*3,.05,u.z*2.65),u,u,.85,mix(lo,hi,.3+(i%4)*.2).multiplyScalar(1.5),i%5===2?BLOSSOM:LEAF,(i%3-1)*.5)}
+   card(b,V(u.x*3,.05,u.z*2.65),u,u,.85,mix(lo,hi,.3+(i%4)*.2).multiplyScalar(1.5),i%5===2?BLOSSOM:LEAF,(i%3-1)*.5,.035)}
   insert(b,kinds.treePink,null,matrix(-.8,.3,-.3,.55))
   for(const c of kinds.treePink.userData.cards)b.cards.push({...c,point:c.point.clone().multiplyScalar(.55).add(V(-.8,.3,-.3)),size:c.size*.55})
   insert(b,kinds.crystals,null,matrix(1.5,.35,.6,.9))
@@ -468,10 +565,10 @@ function buildWorld(scene,textures=paintTextures()){
   falls.push([off+(off>0?-2.3:2.3),d+.5,y-5.35,off>0?-1:1,.55])
  }
 
- // --- woda: rzeka i wodospady z animowanym połyskiem ---
- function water(fragment,soft){
+ // --- woda: rzeka i wodospady ---
+ function water(fragment,soft,uniforms={}){
   const m=new T.ShaderMaterial({fog:true,transparent:!!soft,side:T.DoubleSide,depthWrite:!soft,
-   uniforms:{...T.UniformsUtils.clone(T.UniformsLib.fog),time},
+   uniforms:{...T.UniformsUtils.clone(T.UniformsLib.fog)},
    vertexShader:`varying vec2 vUv;varying vec3 vW;
     #include <fog_pars_vertex>
     void main(){vUv=uv;vec4 p=vec4(position,1.);
@@ -482,21 +579,52 @@ function buildWorld(scene,textures=paintTextures()){
     #include <fog_vertex>
     }`,
    fragmentShader:`uniform float time;varying vec2 vUv;varying vec3 vW;
+    ${uniforms.waveMap?'uniform sampler2D waveMap;\nvec2 ripple(vec2 uv){return (texture2D(waveMap,uv).rg*255.-128.)/127.;}':''}
     #include <fog_pars_fragment>
     void main(){${fragment}
     #include <colorspace_fragment>
     #include <fog_fragment>
     }`})
-  m.uniforms.time=time // wspólny zegar
+  Object.assign(m.uniforms,uniforms,{time}) // wspólny zegar
   return m
  }
  const linear=hex=>{const c=C(hex);return `vec3(${c.r.toFixed(4)},${c.g.toFixed(4)},${c.b.toFixed(4)})`}
- const riverMat=water(`float w=sin(vW.z*1.7+time*2.4+sin(vW.x*2.1+time))*sin(vW.x*1.9-vW.z*.6+time*1.3);
+ const waveMap={value:textures.relief.waves}
+ // rzeka: trzy skale fal z jednej mapy nachyleń (drobne zmarszczki, nurt wzdłuż koryta, łagodna fala),
+ // odbicie nieba zależne od kąta i słoneczne błyski, które z daleka gasną (bez migotania).
+ // Prędkości razy 1000 są całkowite, więc zegar zawija się bez skoku.
+ const riverMat=water(`vec2 p=vec2(vUv.x*4.85,vUv.y);
+  vec2 small=ripple(p*.82+vec2(.06,.31)*time);
+  vec2 flow=ripple(vec2(p.x*.43+sin(p.y*.27)*.07,p.y*.11+time*.13));
+  vec2 wave=ripple(vec2(p.x*.12+p.y*.058,p.y*.135-p.x*.047)+vec2(.023,.037)*time);
+  vec3 view=cameraPosition-vW;float dist=length(view);view/=dist;
+  // w oddali fale łagodnieją, żeby rzeka nie śnieżyła i została niebieska
+  float near=1.-.6*smoothstep(12.,45.,dist);
+  vec2 lean=(small*.2+flow*vec2(.36,.16)+wave*.24)*near;
+  vec3 n=normalize(vec3(-lean.x,1.,lean.y));
+  vec3 mirror=reflect(-view,n);
+  float fresnel=pow(1.-max(dot(n,view),0.),3.),mid=sin(vUv.x*3.1416);
+  vec3 body=mix(${linear(0x4ccfe6)},${linear(0x1793d6)},mid*mid);
+  body*=1.+(flow.x*.22+flow.y*.1+wave.x*.2+small.y*.07)*near;
+  vec3 sky=mix(${linear(0xa9e0fb)},${linear(0x4aa4ee)},clamp(mirror.y*1.4,0.,1.));
+  vec3 c=mix(body,sky,clamp(.05+fresnel*.75+(mirror.x*.5-lean.y*.35)*.4*near,0.,.6));
+  float sun=max(dot(mirror,vec3(-.34,.52,-.78)),0.);
+  c+=vec3(1.,.97,.9)*(pow(sun,90.)*(1.-smoothstep(14.,40.,dist))*.9+pow(sun,12.)*.12);
+  float foam=smoothstep(.12,.02,min(vUv.x,1.-vUv.x)+flow.x*.05+small.y*.02);
+  gl_FragColor=vec4(mix(c,vec3(.92,.97,1.),foam*.75),1.);`,false,{waveMap})
+ const fallMat=water(`vec2 slow=ripple(vec2(vUv.x*1.4,vUv.y*.8-time*.72)),fast=ripple(vec2(vUv.x*3.1+.37,vUv.y*2.1-time*1.7));
+  float s=sin(vUv.x*23.+sin(vUv.x*9.)*2.+slow.x*4.)*.5+.5;
+  float run=slow.y*.75+fast.y*.5;
+  vec3 c=mix(${linear(0x45bcee)},vec3(1.),clamp(s*.34+run*.75+.16+smoothstep(.8,1.,vUv.y)*.8,0.,1.));
+  c+=pow(max(fast.x,0.),2.)*.35;
+  float edge=smoothstep(0.,.16,vUv.x+slow.x*.06)*smoothstep(1.,.84,vUv.x+slow.x*.06);
+  gl_FragColor=vec4(c,edge*.93);`,true,{waveMap})
+ // słabszy telefon: kilka sinusów bez faktur
+ const riverCheap=water(`float w=sin(vW.z*1.7+time*2.4+sin(vW.x*2.1+time))*sin(vW.x*1.9-vW.z*.6+time*1.3);
   vec3 c=mix(${linear(0x2fb4e8)},${linear(0x72dcf2)},sin(vUv.x*3.1416)*.7+w*.3);
-  float glint=smoothstep(.72,.98,sin(vW.z*3.3+vW.x*1.3+time*3.1)*sin(vW.x*4.1-vW.z*1.1-time*1.7));
   float foam=smoothstep(.11,.03,min(vUv.x,1.-vUv.x)+.025*sin(vW.z*3.+time*2.));
-  gl_FragColor=vec4(mix(c,vec3(1.),max(glint*.7,foam*.8)),1.);`)
- const fallMat=water(`float s=sin(vUv.x*23.+sin(vUv.x*9.)*2.)*.5+.5;
+  gl_FragColor=vec4(mix(c,vec3(1.),foam*.8),1.);`)
+ const fallCheap=water(`float s=sin(vUv.x*23.+sin(vUv.x*9.)*2.)*.5+.5;
   float run=sin(vUv.y*17.-time*7.+vUv.x*31.)*sin(vUv.y*7.-time*4.3+vUv.x*13.);
   vec3 c=mix(${linear(0x4cc4f0)},vec3(1.),clamp(s*.45+run*.5+smoothstep(.8,1.,vUv.y)*.8,0.,1.));
   float edge=smoothstep(0.,.16,vUv.x)*smoothstep(1.,.84,vUv.x);
@@ -594,7 +722,7 @@ function buildWorld(scene,textures=paintTextures()){
   const ordered=[...items.filter((q,i)=>i%2===0),...items.filter((q,i)=>i%2===1)],n=ordered.length
   const g=new T.BufferGeometry();for(const key of ['position','normal','uv'])g.setAttribute(key,quad.attributes[key])
   g.setIndex(quad.index)
-  const tiles=new Float32Array(n*2),outward=new Float32Array(n*3),mesh=new T.InstancedMesh(g,material,n)
+  const tiles=new Float32Array(n*2),outward=new Float32Array(n*3),sway=new Float32Array(n),mesh=new T.InstancedMesh(g,material,n)
   const x=V(),y=V(),out=V(),basis=new T.Matrix4(),turned=new T.Quaternion(),roll=new T.Quaternion(),m=new T.Matrix4(),size=V(),front=V(0,0,1)
   ordered.forEach(([base,c],i)=>{
    x.crossVectors(up,c.face);if(x.lengthSq()<1e-4)x.set(1,0,0);x.normalize();y.crossVectors(c.face,x)
@@ -602,8 +730,9 @@ function buildWorld(scene,textures=paintTextures()){
    mesh.setMatrixAt(i,m.compose(c.point,turned,size.setScalar(c.size)).premultiply(base))
    mesh.setColorAt(i,c.color)
    out.copy(c.out).transformDirection(base);outward.set([out.x,out.y,out.z],i*3)
-   tiles.set([(c.tile%2)*.5,Math.floor(c.tile/2)*.5],i*2)})
+   tiles.set([(c.tile%2)*.5,Math.floor(c.tile/2)*.5],i*2);sway[i]=c.sway})
   g.setAttribute('tile',new T.InstancedBufferAttribute(tiles,2));g.setAttribute('outward',new T.InstancedBufferAttribute(outward,3))
+  g.setAttribute('sway',new T.InstancedBufferAttribute(sway,1))
   mesh.userData={all:n,half:Math.ceil(n/2)};mesh.computeBoundingSphere()
   return mesh
  }
@@ -624,21 +753,21 @@ function buildWorld(scene,textures=paintTextures()){
  const fine=new Set(['flowers','tuft','rock','pebbles']),lit=[]
  const still=m=>{m.matrixAutoUpdate=false;m.updateMatrix();return m}
  const tiers=(m,high,low)=>{m.userData.high=high;m.userData.low=low;lit.push(m);return m}
- // low: zamiennik materiału na słabszy telefon; woda (null) zostaje bez zmian
- const solidMesh=(g,parent,material=std,low=cheap)=>{const m=still(new T.Mesh(g,material));parent.add(m);if(low)tiers(m,material,low);return m}
+ // low: zamiennik materiału na słabszy telefon
+ const solidMesh=(g,parent,material=std,low=cheap)=>{const m=still(new T.Mesh(g,material));parent.add(m);tiers(m,material,low);return m}
  for(const chunk of chunks){
   solidMesh(terrain(chunk.from),chunk.group,soil,soilCheap)
-  solidMesh(riverStrip(chunk.from),chunk.group,riverMat,null)
+  solidMesh(riverStrip(chunk.from),chunk.group,riverMat,riverCheap)
   for(const [kind,list] of chunk.lists){
    const material=kind==='fall'?fallMat:std,mesh=still(new T.InstancedMesh(kinds[kind],material,list.length))
    list.forEach((it,i)=>{mesh.setMatrixAt(i,it.m);if(it.color)mesh.setColorAt(i,it.color)})
    mesh.computeBoundingSphere();chunk.group.add(mesh)
-   if(material===std)tiers(mesh,std,cheap)
+   tiers(mesh,material,kind==='fall'?fallCheap:cheap)
    if(fine.has(kind))chunk.fine.push(mesh)
   }
   const cards=[]
   for(const [kind,list] of chunk.lists)for(const c of kinds[kind].userData.cards??[])for(const it of list)cards.push([it.m,c])
-  if(cards.length){const leaves=leafMesh(cards,leafMat);still(leaves);chunk.group.add(leaves);chunk.leaves.push(leaves)}
+  if(cards.length){const leaves=leafMesh(cards,leafMat);still(leaves);tiers(leaves,leafMat,leafCheap);chunk.group.add(leaves);chunk.leaves.push(leaves)}
   if(chunk.decals){
    const b=chunk.decals,g=geometry(b.pos,b.norm,null,b.idx);g.setAttribute('uv',new T.Float32BufferAttribute(b.uv,2))
    g.setAttribute('color',new T.Float32BufferAttribute(b.col,4)) // czwarta składowa: zanikanie tropu
@@ -669,7 +798,10 @@ function buildWorld(scene,textures=paintTextures()){
  const castleGeo=make(b=>{
   const wall=C(0xfff0e4),shade=C(0xd9c4ec),trim=C(0xffc93d)
   function tower(x,z,r,h,roof,flag){
-   surfaced(b,3,()=>lathe(b,[x,0,z],[[r*1.18,-.2],[r*1.15,.8],[r,1],[r,h-.7],[r*1.22,h-.35],[r*1.22,h],[r*.9,h]],18,i=>i<2?shade:wall))
+   const from=b.pos.length/3
+   surfaced(b,8,()=>lathe(b,[x,0,z],[[r*1.18,-.2],[r*1.15,.8],[r,1],[r,h-.7],[r*1.22,h-.35],[r*1.22,h],[r*.9,h]],18,i=>i<2?shade:wall))
+   b.tower??=[];while(b.tower.length<from*3)b.tower.push(0)
+   for(let i=from;i<b.pos.length/3;i++)b.tower.push(x,z,r)
    const c=C(roof),light=mix(c,C(0xffffff),.35),rh=r*2.7
    lathe(b,[x,h,z],[[r*.7,.05],[r*1.48,0],[r*1.12,rh*.14],[r*.6,rh*.45],[r*.22,rh*.8],[0,rh]],18,(i,a)=>mix(c,light,(i%2)*.4+i*.09))
    box(b,x,h+rh+r*.5,z,.09,r*1.15,.09,0xfff0d6)
@@ -681,8 +813,8 @@ function buildWorld(scene,textures=paintTextures()){
     box(b,x,y,z+r+.02,r*.34,r*.55,.1,0x6a4aa8);blob(b,[x,y+r*.27,z+r+.02],[r*.17,r*.17,.06],0x6a4aa8,0x6a4aa8,{nu:4,nv:8})}
   }
   function curtain(x,z,w,h){
-   box(b,x,h/2,z,w,h,1.4,wall,0,0,0,3);box(b,x,h,z,w+.1,.25,1.6,shade)
-   for(let i=0;i<Math.floor(w/1.1);i++)box(b,x-w/2+.55+i*1.1,h+.42,z+.55,.6,.65,.45,wall)
+   box(b,x,h/2,z,w,h,1.4,wall,0,0,0,8);box(b,x,h,z,w+.1,.25,1.6,shade)
+   for(let i=0;i<Math.floor(w/1.1);i++)box(b,x-w/2+.55+i*1.1,h+.42,z+.55,.6,.65,.45,wall,0,0,0,8)
   }
   curtain(-6.4,0,6.4,4.4);curtain(6.4,0,6.4,4.4)
   curtain(0,-.3,6,6.2)
@@ -695,14 +827,14 @@ function buildWorld(scene,textures=paintTextures()){
   tower(-3.4,.3,1.25,8.2,0xff6fae,0x45c3f7);tower(3.4,.3,1.25,8.2,0xff6fae,0x45c3f7)
   tower(-10.2,0,1.6,7,0x8f6fe0,0xff6185);tower(10.2,0,1.6,7,0x8f6fe0,0xff6185)
   // donżon z tyłu
-  box(b,0,5,-4.5,8,10,4,wall,0,0,0,3);box(b,0,10,-4.5,8.4,.4,4.4,shade)
+  box(b,0,5,-4.5,8,10,4,wall,0,0,0,8);box(b,0,10,-4.5,8.4,.4,4.4,shade)
   for(const x of [-2.4,0,2.4]){box(b,x,8.2,-2.45,.8,1.3,.1,0x6a4aa8);blob(b,[x,8.85,-2.45],[.4,.4,.06],0x6a4aa8,0x6a4aa8,{nu:4,nv:8})}
   tower(0,-4.6,2.1,13,0x4fb4f0,0xffd93d)
   tower(-4.6,-3.6,1.05,11.4,0xa978f5,0xff9a3c);tower(4.6,-3.6,1.05,11.4,0xa978f5,0xff9a3c)
   for(const s of [-1,1]){
    for(const [x,y,z,r] of [[13,.6,.5,2],[15,1.2,-2,2.4],[12,.2,2,1.1]])blob(b,[s*x,y,z],[r,r*.85,r],0x9be06a,0x34a06a,{lump:.08,nu:8,nv:12,surf:4})
    insert(b,kinds.treePink,null,matrix(s*8,0,3,.7));insert(b,kinds.flowers,null,matrix(s*3.5,0,2,1.8))
-   for(const c of kinds.treePink.userData.cards)b.cards.push({...c,point:c.point.clone().multiplyScalar(.7).add(V(s*8,0,3)),size:c.size*.7})}
+   for(const c of kinds.treePink.userData.cards)b.cards.push({...c,point:c.point.clone().multiplyScalar(.7).add(V(s*8,0,3)),size:c.size*.7,sway:c.sway*.7})}
  })
  const haze={value:0}
  // dokłada do materiału mgiełkę zamku zamiast zwykłej mgły
@@ -719,9 +851,9 @@ function buildWorld(scene,textures=paintTextures()){
   material.customProgramCacheKey=()=>'haze-'+name
   return material
  }
- const castleMat=hazed(painted(new T.MeshLambertMaterial({vertexColors:true,emissive:0x2a1c28}),textures,true))
- const castle=new T.Mesh(castleGeo,castleMat),castleX=path(CASTLE_D-6)
- castle.position.set(castleX,0,-CASTLE_D);root.add(castle)
+ const stoneWalls=options=>hazed(painted(new T.MeshLambertMaterial({vertexColors:true,emissive:0x2a1c28}),textures,options))
+ const castleMat=stoneWalls({relief,wall:relief,low:!relief}),castle=new T.Mesh(castleGeo,castleMat),castleX=path(CASTLE_D-6)
+ castle.position.set(castleX,0,-CASTLE_D);root.add(castle);tiers(castle,castleMat,stoneWalls({low:true}))
  castle.add(still(leafMesh(castleGeo.userData.cards.map(c=>[new T.Matrix4(),c]),hazed(foliage(textures)))))
 
  // --- chmury wędrują razem z kamerą ---
@@ -738,6 +870,7 @@ function buildWorld(scene,textures=paintTextures()){
   clouds(spots){root.add(billboards(spots,cloudMaterial(true)))},
   update(dist,dt,camera){
    time.value=(time.value+dt)%1000
+   windTime.value=(windTime.value+dt)%(400*Math.PI)
    const ahead=level==='low'?62:80
    for(let i=0;i<chunks.length;i++){
     const c=chunks[i];c.group.visible=c.from<dist+ahead&&c.from+CHUNK>dist-14}

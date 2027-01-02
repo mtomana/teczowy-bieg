@@ -3,12 +3,34 @@
 // z file://. Każda jest bezszwowa i ma własne ziarno (nie rnd()). Bez canvasu (test w Node)
 // powstają jednopikselowe zaślepki.
 
+// Rzeźba powierzchni (mapy normalnych): z wysokości malowanej w kodzie liczy nachylenie wzdłuż u i v,
+// zapisane w dwóch bajtach wokół 128 (kafel bez szwów). height: tablica w*h w zakresie 0..1.
+function slopesFrom(height,w,h,strength,smooth=1){
+ let a=Float32Array.from(height),b=new Float32Array(w*h)
+ for(let pass=0;pass<smooth;pass++)for(const [dx,dy] of [[1,0],[0,1]]){
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++)
+   b[y*w+x]=(a[((y-dy+h)%h)*w+(x-dx+w)%w]+a[y*w+x]*2+a[((y+dy)%h)*w+(x+dx)%w])/4
+  const t=a;a=b;b=t}
+ const out=new Uint8Array(w*h*2)
+ for(let y=0;y<h;y++){
+  const up=((y+1)%h)*w,down=((y-1+h)%h)*w
+  for(let x=0;x<w;x++){
+   const gx=(a[y*w+(x+1)%w]-a[y*w+(x-1+w)%w])*strength,gy=(a[up+x]-a[down+x])*strength
+   out[(y*w+x)*2]=128+Math.max(-127,Math.min(127,gx*127));out[(y*w+x)*2+1]=128+Math.max(-127,Math.min(127,gy*127))}}
+ return out
+}
+
 // size: 1 pełne faktury, .5 dla słabszych telefonów
 function paintTextures(size=1){
  const T=THREE,TAU=Math.PI*2
  const blank=()=>{const t=new T.DataTexture(new Uint8Array([128,128,128,255]),1,1);t.needsUpdate=true;return t}
- if(typeof document==='undefined'||!document.createElement)
-  return {grass:blank(),path:blank(),detail:blank(),leaves:blank(),decals:blank(),cloud:blank(),made:false}
+ // dane do próbkowania z powtarzaniem i mipmapami (szczegóły brył, mapy nachyleń)
+ const tiled=t=>{t.wrapS=t.wrapT=T.RepeatWrapping;t.magFilter=T.LinearFilter;t.minFilter=T.LinearMipmapLinearFilter
+  t.generateMipmaps=true;t.anisotropy=4;t.needsUpdate=true;return t}
+ if(typeof document==='undefined'||!document.createElement){
+  const flat=new T.DataArrayTexture(new Uint8Array(5*4).fill(128),1,1,5);flat.needsUpdate=true
+  return {grass:blank(),path:blank(),detail:blank(),leaves:blank(),decals:blank(),cloud:blank(),made:false,
+   relief:{layers:flat,path:blank(),waves:blank()}}}
 
  const seeded=n=>()=>(n=n*16807%2147483647)/2147483647
  const surface=(w,h=w)=>{const c=document.createElement('canvas');c.width=w;c.height=h;return [c,c.getContext('2d',{willReadFrequently:true})]}
@@ -79,8 +101,18 @@ function paintTextures(size=1){
  }
 
  // --- ścieżka: ciepły piasek, ślady pędzla, kamyki, wydeptane pasy (pełne kolory) ---
+ let pathHeight=null
  function path(){
   const S=512*size,k=size,[c,g]=surface(S),r=seeded(2707)
+  const [,hg]=surface(S),bumps=seeded(811) // wysokość do mapy normalnych: koleiny, żwir, kamyki
+  hg.fillStyle=rgb(120,120,120);hg.fillRect(0,0,S,S)
+  for(let i=0;i<70;i++){const x=bumps()*S,y=bumps()*S,rad=(20+bumps()*50)*k,v=bumps()<.5?85:158
+   wrap(x,y,rad,S,S,(a,b)=>wash(hg,a,b,rad,rgb(v,v,v,.5)))}
+  for(const u of [.3,.7])for(let y=0;y<S;y+=8*k){ // dwie płytkie, wydeptane koleiny
+   const x=(u+Math.sin(y/S*TAU*2+u*9)*.018)*S
+   wrap(x,y,40*k,S,S,(a,b)=>wash(hg,a,b,36*k,'rgba(70,70,70,0.16)'))}
+  for(let i=0;i<2200;i++){const x=bumps()*S,y=bumps()*S,rad=(.8+bumps()*1.4)*k,v=bumps()<.35?94:174 // częściej ziarenka niż dołki
+   wrap(x,y,6,S,S,(a,b)=>dab(hg,a,b,rad,rad,rgb(v,v,v,.6)))}
   g.fillStyle='#eec084';g.fillRect(0,0,S,S)
   const washes=[[252,216,156],[222,158,96],[244,198,140],[214,150,104],[255,228,172]]
   for(let i=0;i<60;i++){const col=washes[i%5],x=r()*S,y=r()*S,rad=(34+r()*70)*k
@@ -100,10 +132,69 @@ function paintTextures(size=1){
    const edge=r()<.5,x=(edge?(r()<.5?.04+r()*.13:.83+r()*.13):r())*S,y=r()*S
    const rx=(edge?3+r()*6:2+r()*3.6)*k,ry=rx*(.6+r()*.25),turn=(r()-.5)*1.6,col=stones[(r()*5)|0]
    wrap(x,y,rx*2,S,S,(a,b)=>{
+    for(const [s,v] of [[1.15,140],[.95,178],[.72,208],[.45,232]])dab(hg,a,b,rx*s,ry*s,rgb(v,v,v),turn) // obły kamyk
     dab(g,a+rx*.2,b+ry*.55,rx*1.08,ry,rgb(150,94,60,.45),turn)
     dab(g,a,b,rx,ry,rgb(...col),turn)
     dab(g,a-rx*.18,b-ry*.28,rx*.52,ry*.4,rgb(255,248,226,.75),turn)})}
+  // DataTexture nie odwraca wierszy jak płótno (flipY), więc wysokość trzeba odwrócić, by trafiała w barwę
+  const level=grey(hg,S);pathHeight=new Float32Array(S*S)
+  for(let y=0;y<S;y++)pathHeight.set(level.subarray((S-1-y)*S,(S-y)*S),y*S)
   return texture(c,{colour:true})
+ }
+
+ // jasność płótna jako wysokość 0..1
+ const grey=(g,S)=>{const d=g.getImageData(0,0,S,S).data,out=new Float32Array(S*S);for(let i=0;i<S*S;i++)out[i]=d[i*4]/255;return out}
+
+ // --- mur zamku: ciosy kamienne i spoiny; barwa (mnożnik) i osobno wysokość ---
+ function blocks(S){
+  const k=S/256,[,g]=surface(S),[,h]=surface(S),r=seeded(3571)
+  g.fillStyle=rgb(92,92,92);g.fillRect(0,0,S,S);h.fillStyle=rgb(40,40,40);h.fillRect(0,0,S,S)
+  const stone=(ctx,x,y,w,hh,round,color)=>{ctx.fillStyle=color;ctx.beginPath()
+   ctx.moveTo(x+round,y);ctx.lineTo(x+w-round,y);ctx.quadraticCurveTo(x+w,y,x+w,y+round);ctx.lineTo(x+w,y+hh-round)
+   ctx.quadraticCurveTo(x+w,y+hh,x+w-round,y+hh);ctx.lineTo(x+round,y+hh);ctx.quadraticCurveTo(x,y+hh,x,y+hh-round)
+   ctx.lineTo(x,y+round);ctx.quadraticCurveTo(x,y,x+round,y);ctx.fill()}
+  const rows=4,high=S/rows,gap=5*k
+  for(let row=0;row<rows;row++){
+   const y=row*high,widths=[.9+r()*.4,.9+r()*.5,.8+r()*.4],sum=widths[0]+widths[1]+widths[2]
+   let x=(row%2?.17:0)*S+r()*14*k
+   for(const part of widths){
+    const w=part/sum*S,v=118+r()*74,lift=185+r()*40
+    for(const dx of [-S,0,S]){
+     stone(g,x+dx+gap/2,y+gap/2,w-gap,high-gap,9*k,rgb(v,v,v))
+     for(const [inset,level] of [[0,.62],[2.5,.82],[5,.94],[9,1]]) // zaokrąglone krawędzie ciosu
+      stone(h,x+dx+gap/2+inset*k,y+gap/2+inset*k,w-gap-inset*2*k,high-gap-inset*2*k,9*k,rgb(lift*level,lift*level,lift*level))}
+    for(let i=0;i<46;i++){const px=x+gap+r()*(w-gap*2),py=y+gap+r()*(high-gap*2),len=(5+r()*14)*k,light=r()<.5,angle=(r()-.5)*.8
+     wrap(px,py,len,S,S,(a,b)=>{stroke(g,a,b,angle,len,(2+r()*5)*k,rgb(light?215:80,light?215:80,light?215:80,.35))
+      dab(h,a,b,(2+r()*4)*k,(1.5+r()*3)*k,light?'rgba(255,255,255,.16)':'rgba(0,0,0,.18)')})}
+    x+=w}}
+  return {albedo:grey(g,S),height:grey(h,S)}
+ }
+
+ // --- warstwy do map normalnych (tylko mocniejszy sprzęt): 0 kora, 1 słoje, 2 kamień, 3 ciosy muru,
+ // 4 liście; w każdej R,G nachylenie, B ta sama jasność co w detail ---
+ function layers(S,detailData){
+  const data=new Uint8Array(S*S*5*4),wall=blocks(S)
+  const channel=c=>{const out=new Float32Array(S*S);for(let i=0;i<S*S;i++)out[i]=detailData[i*4+c]/255;return out}
+  const set=[[channel(0),3.2],[channel(1),3],[channel(2),2.6],[wall.height,3.4],[channel(3),0]]
+  set.forEach(([height,strength],n)=>{
+   const slope=slopesFrom(height,S,S,strength,n===3?1:2),albedo=n===3?wall.albedo:height
+   for(let i=0;i<S*S;i++){const o=(n*S*S+i)*4
+    data[o]=slope[i*2];data[o+1]=slope[i*2+1];data[o+2]=albedo[i]*255;data[o+3]=255}})
+  return tiled(new T.DataArrayTexture(data,S,S,5))
+ }
+
+ // --- drobne fale: suma sinusów o całkowitej liczbie okresów na kafel, więc bez szwów ---
+ function waves(S){
+  const r=seeded(1931),height=new Float32Array(S*S)
+  for(let n=0;n<22;n++){
+   let kx=0,ky=0;while(!kx&&!ky){kx=Math.round((r()-.5)*10);ky=Math.round((r()-.5)*10)}
+   const amp=.5/Math.pow(Math.hypot(kx,ky),1.25),phase=r()*TAU
+   for(let y=0;y<S;y++)for(let x=0;x<S;x++)height[y*S+x]+=amp*Math.sin(TAU*(kx*x+ky*y)/S+phase)}
+  let top=0;for(const v of height)top=Math.max(top,Math.abs(v))
+  for(let i=0;i<S*S;i++)height[i]=height[i]/top*.5+.5
+  const slope=slopesFrom(height,S,S,5.5,0),data=new Uint8Array(S*S*4)
+  for(let i=0;i<S*S;i++){data[i*4]=slope[i*2];data[i*4+1]=slope[i*2+1];data[i*4+2]=height[i]*255;data[i*4+3]=255}
+  return tiled(new T.DataTexture(data,S,S))
  }
 
  // --- szczegóły brył w czterech kanałach: R kora, G słoje drewna, B kamień/tynk, A gąszcz liści ---
@@ -145,9 +236,7 @@ function paintTextures(size=1){
     wrap(x,y,len,S,S,(a,b)=>leaf(g,a,b,angle,len,len*.34,grey(Math.min(255,v+35)),grey(v*.7)))}})
   const data=new Uint8Array(S*S*4)
   for(let i=0;i<S*S;i++){data[i*4]=bark[i*4];data[i*4+1]=wood[i*4];data[i*4+2]=stone[i*4];data[i*4+3]=foliage[i*4]}
-  const t=new T.DataTexture(data,S,S)
-  t.wrapS=t.wrapT=T.RepeatWrapping;t.magFilter=T.LinearFilter;t.minFilter=T.LinearMipmapLinearFilter
-  t.generateMipmaps=true;t.anisotropy=4;t.needsUpdate=true;return t
+  return tiled(new T.DataTexture(data,S,S))
  }
 
  // Atlas z przezroczystością: mipmapy liczone ręcznie, żeby z daleka listki nie znikały,
@@ -287,5 +376,9 @@ function paintTextures(size=1){
   return texture(c,{colour:true,repeat:false})
  }
 
- return {grass:grass(),path:path(),detail:detail(),leaves:leaves(),decals:decals(),cloud:cloud(),made:true}
+ const made={grass:grass(),path:path(),detail:detail(),leaves:leaves(),decals:decals(),cloud:cloud(),made:true}
+ const P=512*size,pathSlopes=tiled(new T.DataTexture(slopesFrom(pathHeight,P,P,2.6,1),P,P,T.RGFormat))
+ const S=made.detail.image.width
+ made.relief={layers:layers(S,made.detail.image.data),path:pathSlopes,waves:waves(128)}
+ return made
 }
