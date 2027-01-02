@@ -189,17 +189,50 @@ begin();mode='home';const lid=bones.find(b=>b.name==='Lid_L')
 let closed=0,open=0
 for(let i=0;i<600;i++){render(1/60);if(lid.scale.y>.8)closed++;if(lid.scale.y<.05)open++}
 assert(closed>0&&open>400,'mruganie')
-console.log('Świat: malowane faktury bez canvas, listowie, poziom low i pusty korytarz')
+console.log('Świat: faktury i mapy normalnych bez canvas, poziomy jakości, wiatr i pusty korytarz')
 assert.equal(paintTextures().made,false)
+// nachylenia z wysokości: 128 to płasko, rampa w x pochyla tylko pierwszy kanał, w y tylko drugi
+for(const axis of [0,1]){const ramp=new Float32Array(256);for(let i=0;i<256;i++)ramp[i]=(axis?i>>4:i%16)/16
+  const slope=slopesFrom(ramp,16,16,1),at=(5*16+5)*2
+  assert(slope[at+axis]>130&&slope[at+1-axis]===128,'mapa nachyleń, oś '+axis)}
 const chunkMeshes=world.chunks.flatMap(c=>c.group.children)
-const water=new Map(chunkMeshes.filter(m=>m.material.isShaderMaterial).map(m=>[m,m.material]))
-assert(water.size>0&&world.chunks.every(c=>c.group.children[0].geometry.attributes.ground),'teren ma współrzędne drogi')
+assert(world.chunks.every(c=>c.group.children[0].geometry.attributes.ground),'teren ma współrzędne drogi')
 assert(world.chunks.some(c=>c.leaves.length)&&world.chunks.some(c=>c.fine.length))
-world.setQuality('low')
+const all=[];scene.traverse(o=>{if(o.isMesh)all.push(o)})
+// klucz shadera: painted = low,relief,wall,wind; earth = low,relief,wind; foliage = wind
+const shaders=()=>all.flatMap(m=>[m.material].flat()).map(m=>/(painted|earth|foliage)([01]+)$/.exec(m.customProgramCacheKey?.()||''))
+  .filter(Boolean).map(([,kind,k])=>({relief:kind!=='foliage'&&k[1]==='1',wind:k.at(-1)==='1'}))
+const hardParts=pony.children.find(m=>m.isSkinnedMesh&&m.geometry.groups.length===3)
+assert(hardParts,'kopyta, rzęsy i róg to osobne grupy')
+setQuality('high')
+const water=new Map(chunkMeshes.filter(m=>m.material.isShaderMaterial).map(m=>[m,m.material]))
+assert(water.size>0)
+assert(shaders().some(k=>k.relief)&&shaders().some(k=>k.wind),'high ma rzeźbę i wiatr')
+assert(Array.isArray(hardParts.material),'high: gładkie kopyta osobnym materiałem')
+setQuality('low')
 assert(world.chunks.every(c=>c.leaves.every(m=>m.count===m.userData.half)&&c.fine.every(m=>!m.visible)),'low rysuje mniej')
-assert([...water].every(([m,material])=>m.material===material),'woda zostaje wodą')
-world.setQuality('high')
+assert(shaders().length>0&&shaders().every(k=>!k.relief&&!k.wind),'low bez map normalnych i wiatru')
+assert([...water].every(([m,material])=>m.material!==material&&m.material.isShaderMaterial),'low ma tańszą wodę')
+assert(!Array.isArray(hardParts.material))
+setQuality('high')
 assert(world.chunks.every(c=>c.leaves.every(m=>m.count===m.userData.all)&&c.fine.every(m=>m.visible)))
+assert([...water].every(([m,material])=>m.material===material),'woda wraca po przełączeniu')
+assert(Array.isArray(hardParts.material))
+// zamek ma ciosy (surf 8) i środki wież; kołyszą się tylko rośliny
+let blocks=0,towers=0,moving=0
+for(const {geometry} of all){
+  const {surf,sway,tower}=geometry.attributes
+  if(tower)for(let i=0;i<tower.count;i++)if(tower.getZ(i)>0)towers++
+  if(surf)for(let i=0;i<surf.count;i++)if(surf.getX(i)===8)blocks++
+  if(sway)for(let i=0;i<sway.count;i++){const v=sway.getX(i)
+    assert(v>=0&&v<=.1,'wychylenie najwyżej 10 cm')
+    if(v>0)moving++
+    if(surf&&!geometry.attributes.sway.isInstancedBufferAttribute&&[1,2,3,5,7,8].includes(surf.getX(i)))assert.equal(v,0,'kora, deski, skały, słupki i mur stoją')}}
+assert(blocks>0&&towers>0&&moving>0)
+// źdźbła i kwiaty są zakotwiczone przy ziemi
+for(const mesh of world.chunks.flatMap(c=>c.fine)){
+  const {position,sway}=mesh.geometry.attributes
+  if(sway)for(let i=0;i<position.count;i++)if(position.getY(i)<.01)assert(sway.getX(i)<.005,'podstawa roślin stoi')}
 // nic z krajobrazu nie stoi na drodze: w korytarzu gry nie ma geometrii na wysokości przeszkody
 const matrix=new T.Matrix4(),base=new T.Matrix4()
 for(const mesh of chunkMeshes){

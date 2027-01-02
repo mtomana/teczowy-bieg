@@ -153,8 +153,9 @@ function part(p){
 
 // --- materiały: delikatna poświata na obrysie, żeby biała sierść miała bryłę ---
 // pearl: siła perłowego połysku zależnego od kąta patrzenia; fur: faktura krótkiej sierści;
-// gloss: połysk biegnący w poprzek włosów (anizotropowy), liczony bez dodatkowych atrybutów
-function softLight(material,{rim=0,lift=0,flat=false,grain=1,pearl=0,fur=null,gloss=0}={}){
+// gloss: połysk biegnący w poprzek włosów (anizotropowy), liczony bez dodatkowych atrybutów;
+// polish: gładka, wypolerowana powierzchnia (róg, kopyta): odbicie nieba i ziemi plus miękki błysk
+function softLight(material,{rim=0,lift=0,flat=false,grain=1,pearl=0,fur=null,gloss=0,polish=0}={}){
  material.onBeforeCompile=shader=>{
   let f=shader.fragmentShader
   if(fur){shader.uniforms.furMap={value:fur}
@@ -165,6 +166,13 @@ function softLight(material,{rim=0,lift=0,flat=false,grain=1,pearl=0,fur=null,gl
   if(pearl)f=f.replace('#include <opaque_fragment>',`{float facing=saturate(dot(normal,normalize(vViewPosition)));
    vec3 hue=.5+.5*cos(6.2832*(vec3(0.,.33,.67)+facing*1.5+vViewPosition.x*.35+vViewPosition.y*.55));
    outgoingLight*=mix(vec3(1.),.8+.42*hue,${pearl.toFixed(2)}*(1.-.55*facing));}
+   #include <opaque_fragment>`)
+  if(polish)f=f.replace('#include <opaque_fragment>',`{vec3 eye=normalize(vViewPosition),mirror=reflect(-eye,normal);
+   float up=(vec4(mirror,0.)*viewMatrix).y,facing=saturate(dot(normal,eye));
+   vec3 around=mix(vec3(.5,.34,.24),vec3(.72,.85,1.),smoothstep(-.3,.4,up));
+   outgoingLight=mix(outgoingLight,around,(.1+.6*pow(1.-facing,3.))*${polish.toFixed(2)});
+   float spot=max(dot(mirror,normalize(vec3(-.45,.36,.82))),0.);
+   outgoingLight+=vec3(1.,.96,.9)*(pow(spot,28.)*1.15+pow(spot,6.)*.16)*${polish.toFixed(2)};}
    #include <opaque_fragment>`)
   if(gloss)f=f.replace('#include <opaque_fragment>',`#ifdef USE_MAP
    {vec3 dp1=dFdx(-vViewPosition),dp2=dFdy(-vViewPosition);vec2 du1=dFdx(vMapUv),du2=dFdy(vMapUv);
@@ -188,7 +196,7 @@ function softLight(material,{rim=0,lift=0,flat=false,grain=1,pearl=0,fur=null,gl
    `{float edge=pow(1.0-saturate(dot(normal,normalize(vViewPosition))),3.0);
    outgoingLight+=vec3(0.62,0.66,1.0)*edge*${rim.toFixed(2)}+diffuseColor.rgb*${lift.toFixed(2)};}
    #include <opaque_fragment>`)}
- material.customProgramCacheKey=()=>'soft'+rim+','+lift+flat+grain+','+pearl+!!fur+gloss
+ material.customProgramCacheKey=()=>'soft'+rim+','+lift+flat+grain+','+pearl+!!fur+gloss+','+polish
  return material
 }
 function picture(uri,apply,colour){
@@ -225,16 +233,17 @@ function coat(rig){
  return quality=>{plain=quality==='low';g.setIndex(plain?low:high);relief()}
 }
 
-// --- róg: smukły, ze skrętnym rowkiem, wyrastający z czoła ---
+// --- róg: smukły, ze skrętnym rowkiem i cieniutkim gwintem, wyrastający z czoła ---
 function horn(b,rig){
  const [x,y,z]=HORSE_DATA.horn,axis=V(0,.8,-.6).normalize(),side=V(1,0,0),front=V().crossVectors(side,axis)
  const base=V(x,y,z).addScaledVector(axis,-.035),len=.56,from=b.pos.length/3
- const deep=C(0xb9781c),light=C(0xfff0bd),skin=C(0xd9cfd0)
- grid(b,34,14,(u,a)=>{
-  const ridge=.5+.5*Math.cos(a*2-u*30),collar=1+.5*ease(.14,0,u)
-  const r=(.046*Math.pow(1-u,.85)+.0035)*(.7+.4*Math.sqrt(ridge))*collar*(u>.999?0:1)
+ const deep=C(0xb46a00),light=C(0xffd65c),skin=C(0xd9cfd0)
+ grid(b,72,24,(u,a)=>{
+  // dwa splecione zwoje i drobniejszy gwint, który biegnie tym samym skrętem
+  const ridge=.5+.5*Math.cos(a*2-u*38),fine=.5+.5*Math.cos(a*6-u*114),collar=1+.5*ease(.14,0,u)
+  const r=(.046*Math.pow(1-u,.85)+.0035)*(.72+.34*Math.pow(ridge,.6)+.05*fine)*collar*(u>.999?0:1)
   const p=base.clone().addScaledVector(axis,u*len).addScaledVector(side,Math.cos(a)*r).addScaledVector(front,Math.sin(a)*r)
-  const c=deep.clone().lerp(light,ease(.15,.9,ridge)*.8+u*.2)
+  const c=deep.clone().lerp(light,ease(.1,.95,ridge)*.72+u*.22+fine*.1)
   return [p,c.lerp(skin,ease(.13,.04,u))]})
  for(let k=from;k<b.pos.length/3;k++)weigh(b,[[rig.id.Head,1]])
 }
@@ -251,15 +260,22 @@ function eyelids(b,rig){
    return [p,skin.clone().lerp(edge,line)]})
   for(let k=from;k<b.pos.length/3;k++)weigh(b,[[bone,1]])}
 }
-// kopyta, rzęsy, róg i powieki: jedna siatka z kolorami wierzchołków
+// kopyta, rzęsy z powiekami i róg: jedna siatka z kolorami wierzchołków, trzy grupy materiałów
+// (wypolerowane kopyta, matowe powieki, perłowozłoty róg); słabszy telefon rysuje całość jednym
 function details(rig){
  const b={pos:[],norm:[],col:[],idx:[],si:[],sw:[]}
- for(const data of [HORSE_DATA.hoofs,HORSE_DATA.lashes]){
-  const p=part(data),base=b.pos.length/3
+ const copy=data=>{const p=part(data),base=b.pos.length/3
   b.pos.push(...p.pos);b.norm.push(...p.norm);b.col.push(...p.col);b.si.push(...p.si);b.sw.push(...p.sw)
   for(const i of p.lods[0])b.idx.push(i+base)}
- horn(b,rig);eyelids(b,rig)
- skinnedMesh(rig,skinned(b),softLight(new T.MeshStandardMaterial({vertexColors:true,roughness:.28,metalness:.18}),{rim:.16,lift:.06}))
+ copy(HORSE_DATA.hoofs);const hoofs=b.idx.length
+ copy(HORSE_DATA.lashes);eyelids(b,rig);const skin=b.idx.length
+ horn(b,rig)
+ const geo=skinned(b);geo.addGroup(0,hoofs,0);geo.addGroup(hoofs,skin-hoofs,1);geo.addGroup(skin,b.idx.length-skin,2)
+ const surface=(roughness,metalness,options,extra)=>softLight(new T.MeshStandardMaterial({vertexColors:true,roughness,metalness,...extra}),options)
+ const matt=surface(.28,.18,{rim:.16,lift:.06})
+ const polished=[surface(.17,.06,{rim:.14,lift:.05,polish:.62}),matt,surface(.24,.32,{rim:.12,lift:.08,polish:.5},{emissive:0x3a2400})]
+ const mesh=skinnedMesh(rig,geo,polished)
+ return quality=>{mesh.material=quality==='low'?matt:polished}
 }
 function eyes(rig){
  const p=part(HORSE_DATA.eyes)
@@ -471,9 +487,9 @@ function unicornModel(pony,lite){
  const rig=horseRig(pony)
  if(lite){pony.updateMatrixWorld(true);return rig}
  const coatQuality=coat(rig)
- details(rig);eyes(rig)
+ const detailQuality=details(rig);eyes(rig)
  const hairQuality=hair(rig)
- rig.setQuality=quality=>{coatQuality(quality);hairQuality(quality)}
+ rig.setQuality=quality=>{coatQuality(quality);detailQuality(quality);hairQuality(quality)}
  return rig
 }
 

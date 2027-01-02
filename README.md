@@ -2,9 +2,9 @@
 
 Jednoosobowa gra przeglądarkowa z kamerą za jednorożcem. Jednorożec biegnie 500 metrów przez bajkową dolinę do zamku. Na mecie hamuje, obraca się do gracza i świętuje; przycisk „Jeszcze raz” pojawia się po 3 sekundach, żeby przypadkowe stuknięcie nie przerwało zabawy. Nie ma limitu czasu ani przegranej. Gracz skręca na boki i skacze. Złota gwiazdka daje 1 punkt, różowa wymaga skoku i daje 3 punkty. Rekord jest zapisywany lokalnie w przeglądarce.
 
-Faktury trawy, ścieżki, kory, liści, kamieni, drewna i sierści są malowane przez sam kod gry przy wczytaniu, więc nie ma plików z obrazami ani pobierania z sieci; wczytywanie trwa dzięki temu chwilę dłużej.
+Faktury trawy, ścieżki, kory, liści, kamieni, drewna i sierści są malowane przez sam kod gry przy wczytaniu, więc nie ma plików z obrazami ani pobierania z sieci; wczytywanie trwa dzięki temu chwilę dłużej. Kora, deski, skały, ścieżka i mur zamku mają mapy normalnych (także liczone w kodzie), róg jest spiralny, kopyta wypolerowane, woda faluje, a trawa i liście kołyszą się na wietrze.
 
-Na słabszym telefonie gra po kilku sekundach biegu sama upraszcza grafikę (rozgrywka się nie zmienia). Do testów można wymusić poziom, dopisując do adresu `?quality=low` albo `?quality=high`.
+Na słabszym telefonie gra po kilku sekundach biegu sama upraszcza grafikę (rozgrywka się nie zmienia): wyłącza mapy normalnych, wiatr i połysk rogu oraz kopyt, a wodę rysuje prościej. Do testów można wymusić poziom, dopisując do adresu `?quality=low` albo `?quality=high`.
 
 ## Uruchomienie
 
@@ -35,4 +35,4 @@ Model konia: „Bay Horse” by [vinish.dev](https://vinish.dev/free-3d-models/)
 - `AGENTS.md` opisuje kod, kierunek prac i ograniczenia testów.
 - `tests/smoke.cjs` to dodatkowy test logiki. Do uruchomienia gry nie potrzeba Node.js.
 
-Kod gry pochodzi z pierwszego wydania 3D z 1 stycznia 2027, rewizja `b9ea8a5e42bdb4793f96726e107a42477f33f20d`. Od tego czasu katalog `dist/` rozwinięto (nowy model jednorożca, krajobraz, meta i malowane faktury). Archiwum pomija historię Git i identyfikator prywatnego hostingu. Licencja MIT w `dist/three.LICENSE.txt` dotyczy biblioteki Three.js, a CC BY 4.0 w `dist/horse.LICENSE.txt` modelu konia. Archiwum nie ustanawia odrębnej licencji dla gry.
+Kod gry pochodzi z pierwszego wydania 3D z 1 stycznia 2027, rewizja `b9ea8a5e42bdb4793f96726e107a42477f33f20d`. Od tego czasu katalog `dist/` rozwinięto (nowy model jednorożca, krajobraz, meta, malowane faktury, mapy normalnych, woda i wiatr). Archiwum pomija historię Git i identyfikator prywatnego hostingu. Licencja MIT w `dist/three.LICENSE.txt` dotyczy biblioteki Three.js, a CC BY 4.0 w `dist/horse.LICENSE.txt` modelu konia. Archiwum nie ustanawia odrębnej licencji dla gry.

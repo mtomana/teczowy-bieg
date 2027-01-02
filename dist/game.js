@@ -39,7 +39,8 @@ const shadowMat=new T.MeshBasicMaterial({color:0x714029,transparent:true,opacity
 const shadow=ball(scene,shadowMat,0,.027,0,.5,.009,1.22)
 function path(d){return 2.85*sin(d*.057)+1.2*sin(d*.112)}
 function yaw(d){return Math.atan((path(d+1)-path(d-1))*.5)}
-const world=renderer.lite?null:buildWorld(scene,paintTextures())
+// mapy normalnych w tablicy faktur wymagają WebGL 2
+const world=renderer.lite?null:buildWorld(scene,paintTextures(),renderer.capabilities?.isWebGL2!==false)
 const rainbowCols=[0xff6185,0xff9a32,0xffdb39,0x5cdb89,0x4fc4ff,0xa676ff]
 // przy mecie tęczę zastępuje brama, żeby nie zasłaniała zamku
 if(!renderer.lite){
