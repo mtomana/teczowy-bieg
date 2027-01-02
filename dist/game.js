@@ -38,7 +38,8 @@ const pony=group(scene)
 const white=0xfff8ef
 const horse=unicornModel(pony,renderer.lite),animatePony=ponyAnimator(horse)
 const shadowMat=new T.MeshBasicMaterial({color:0x714029,transparent:true,opacity:.23,depthWrite:false})
-const shadow=ball(scene,shadowMat,0,.027,0,.5,.009,1.22)
+// pod koniem: krążek 0 pod tułowiem (pokazuje wysokość skoku), 1–4 pod kopytami; jedna siatka
+const contact=contactShadows(5,0x5a3258);scene.add(contact.mesh)
 function path(d){return 2.85*sin(d*.057)+1.2*sin(d*.112)}
 function yaw(d){return Math.atan((path(d+1)-path(d-1))*.5)}
 // mapy normalnych w tablicy faktur wymagają WebGL 2
@@ -205,8 +206,8 @@ function render(dt){
  const turned=end?ease(PARTY.turn[0],PARTY.turn[1],fin):0
  pony.position.set(x,high,-at)
  pony.rotation.y=home?2.28+sin(t*.72)*.08:(-yaw(at)-vel*.046)*(1-turned)+(pi-.72)*turned
- shadow.position.set(x,.023,-at);shadow.scale.x=.5-high*.07;shadow.rotation.y=pony.rotation.y
  animatePony(dt,mode,at,high,end?fall:vy,vel,fin)
+ shadows(x,-at,high)
  for(let s of collectibles){
  let near=s.d-at
  s.g.visible=s.sh.visible=!s.got&&near>-1.2&&near<69
@@ -228,6 +229,16 @@ function render(dt){
  $('points').textContent=score
  world?.update(at,dt,camera)
  renderer.render(scene,camera)
+}
+// cień pod tułowiem zwęża się i wyraźnieje w skoku; pod kopytem jest mały i ciemny, gdy stoi,
+// a rozmywa się i znika, gdy kopyto się unosi
+function shadows(x,z,high){
+ const turn=pony.rotation.y,c=cos(turn),s=sin(turn),{body,hoof}=SHADE.unicorn
+ contact.set(0,x,z,(.5-high*.07)*1.45,1.42,turn,body+.06*ease(0,.5,high))
+ for(let i=0;i<4;i++){
+  const lx=horse.feet[i*3],lz=horse.feet[i*3+1],lift=max(0,horse.feet[i*3+2]),r=.17+.2*min(lift,.6)
+  contact.set(i+1,x+c*lx+s*lz,z-s*lx+c*lz,r,r*1.15,turn,hoof*(1-ease(.01,.42,lift)))}
+ contact.update()
 }
 let last=0
 function frame(now){
