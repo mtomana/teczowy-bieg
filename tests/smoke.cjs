@@ -35,6 +35,7 @@ const game = read('game.js')
 vm.createContext(env)
 vm.runInContext(read('horse-data.js'), env)
 vm.runInContext(read('unicorn.js'), env)
+vm.runInContext(read('paint.js'), env)
 vm.runInContext(read('animation.js'), env)
 vm.runInContext(read('world.js'), env)
 vm.runInContext(game + `
@@ -188,5 +189,30 @@ begin();mode='home';const lid=bones.find(b=>b.name==='Lid_L')
 let closed=0,open=0
 for(let i=0;i<600;i++){render(1/60);if(lid.scale.y>.8)closed++;if(lid.scale.y<.05)open++}
 assert(closed>0&&open>400,'mruganie')
+console.log('Świat: malowane faktury bez canvas, listowie, poziom low i pusty korytarz')
+assert.equal(paintTextures().made,false)
+const chunkMeshes=world.chunks.flatMap(c=>c.group.children)
+const water=new Map(chunkMeshes.filter(m=>m.material.isShaderMaterial).map(m=>[m,m.material]))
+assert(water.size>0&&world.chunks.every(c=>c.group.children[0].geometry.attributes.ground),'teren ma współrzędne drogi')
+assert(world.chunks.some(c=>c.leaves.length)&&world.chunks.some(c=>c.fine.length))
+world.setQuality('low')
+assert(world.chunks.every(c=>c.leaves.every(m=>m.count===m.userData.half)&&c.fine.every(m=>!m.visible)),'low rysuje mniej')
+assert([...water].every(([m,material])=>m.material===material),'woda zostaje wodą')
+world.setQuality('high')
+assert(world.chunks.every(c=>c.leaves.every(m=>m.count===m.userData.all)&&c.fine.every(m=>m.visible)))
+// nic z krajobrazu nie stoi na drodze: w korytarzu gry nie ma geometrii na wysokości przeszkody
+const matrix=new T.Matrix4(),base=new T.Matrix4()
+for(const mesh of chunkMeshes){
+  mesh.updateMatrixWorld(true)
+  const position=mesh.geometry.attributes.position
+  mesh.geometry.computeBoundingSphere()
+  for(let n=0;n<(mesh.isInstancedMesh?mesh.userData.all??mesh.count:1);n++){
+    base.copy(mesh.matrixWorld)
+    if(mesh.isInstancedMesh){mesh.getMatrixAt(n,matrix);base.multiply(matrix)
+      const c=mesh.geometry.boundingSphere.center.clone().applyMatrix4(base),r=mesh.geometry.boundingSphere.radius*base.getMaxScaleOnAxis()
+      if(Math.abs(c.x-path(-c.z))>4+r+1)continue}
+    for(let i=0;i<position.count;i++){
+      point.fromBufferAttribute(position,i).applyMatrix4(base)
+      if(point.y>.3&&point.y<3.4)assert(Math.abs(point.x-path(-point.z))>3.8,'przeszkoda na drodze przy d='+(-point.z).toFixed(1)+' y='+point.y.toFixed(2))}}}
 console.log('PASS')
 `,env)

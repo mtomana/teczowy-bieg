@@ -15,7 +15,8 @@ Rozwijasz wyłącznie wersję 3D TPP. Właściciel chce poprawić grafikę i wra
 ### Docelowy styl
 
 - Przygodowa gra 3D dla dzieci, bardziej rzeczywista niż „piankowo-bajkowa” (decyzja właściciela po etapie 1A), ale nadal magiczna: prawdziwe proporcje, faktury i światło, tęczowe barwy, złoty róg.
-- Kierunek dotyczy docelowo całej gry; zaczęliśmy od jednorożca. Świat zmieniamy dopiero na osobne polecenie.
+- Kierunek dotyczy docelowo całej gry; zaczęliśmy od jednorożca, a w etapie 2 objął świat: naturalne kształty i ciepłe, ręcznie malowane faktury w stylu kolorowej książki (decyzja właściciela). Unikaj gładkich „balonów” w koronach, skałach i chmurach.
+- Faktury powstają w kodzie przy wczytaniu (paint.js): bez pobierania plików i bez cudzych licencji, działają z file://.
 - Prawdziwa geometria 3D i materiały PBR wszędzie tam, gdzie mają sens.
 - Unikaj karykatury (przerośnięte oczy, rumieńce, uśmiech), prymitywnego low-poly, płaskiego cieniowania i mrocznej estetyki.
 
@@ -26,21 +27,24 @@ Rozwijasz wyłącznie wersję 3D TPP. Właściciel chce poprawić grafikę i wra
 - Pion i poziom na telefonie, komputer z padem i telewizorem, klawiatura. Duże elementy i czytelna trasa. Gra obsługuje pierwszy wykryty pad.
 - Jasne kolory. Biały perłowy jednorożec o proporcjach prawdziwego konia, ciemne naturalne oczy, długa gęsta tęczowa grzywa i ogon, złoty spiralny róg, perłoworóżowe kopyta bez podków. Bez chusty. Interfejs po polsku.
 - Podpis autora modelu konia w menu, README.md i assets/CREDITS.md (wymóg licencji CC BY 4.0). Nie usuwaj go.
-- Statyczne pliki i lokalne zasoby. Gra musi działać po dwukliknięciu `dist/index.html` (file://), więc nie pobiera zasobów przez fetch. Świat, włosie, róg i efekty dźwiękowe powstają w kodzie; koń pochodzi z pliku GLB przerobionego na skrypt `dist/horse-data.js`. Nie ma nagrań ani muzyki.
+- Statyczne pliki i lokalne zasoby. Gra musi działać po dwukliknięciu `dist/index.html` (file://), więc nie pobiera zasobów przez fetch. Świat, faktury, włosie, róg i efekty dźwiękowe powstają w kodzie; koń pochodzi z pliku GLB przerobionego na skrypt `dist/horse-data.js`. Nie ma nagrań ani muzyki.
 
 ## Mapa kodu
 
 | Plik lub symbol | Rola |
 | --- | --- |
-| dist/index.html | HTML, CSS, HUD, ikony SVG, menu, przyciski dotykowe, podpis autora modelu. Ładuje skrypty klasyczne w kolejności three.min.js, lite.js, horse-data.js, unicorn.js, animation.js, world.js, game.js. |
+| dist/index.html | HTML, CSS, HUD, ikony SVG, menu, przyciski dotykowe, podpis autora modelu. Ładuje skrypty klasyczne w kolejności three.min.js, lite.js, horse-data.js, unicorn.js, paint.js, animation.js, world.js, game.js. |
 | assets/bay-horse-CC-BY-4.0.glb, tools/build-horse.js | Źródłowy model i konwerter (Node, meshoptimizer): redukcja trójkątów (dwa poziomy), barwy i cieniowanie, klipy ruchu, prowadnice grzywy, grzywki i rogu. Wynik: dist/horse-data.js, nie edytować ręcznie. |
 | dist/unicorn.js, horseRig, unicornModel | Szkielet z horse-data.js plus kości oddechu, dłuższego ogona, 6 pasm grzywy po 3 kości i powiek. Sześć SkinnedMesh na jednym Skeleton: sierść, detale (kopyta, rzęsy, róg, powieki), oczy, błysk w oku, grzywa, ogon. |
 | dist/unicorn.js, strandTexture, ribbon, maneLocks, forelock, tailLocks | Włosie: wstążki z teksturą cienkich włosów generowaną w kodzie; słabszy telefon rysuje tylko pasma podstawowe (setDrawRange). |
+| dist/unicorn.js, softLight, furTexture | Poświata na obrysie, perłowy połysk zależny od kąta, faktura krótkiej sierści i połysk wzdłuż włosów (bez połysku włosia i mapy nierówności na low). |
+| dist/paint.js, paintTextures | Malowane faktury: trawa (mnożnik barwy z koniczyną), ścieżka, szczegóły brył w 4 kanałach (kora, słoje, kamień, liście), atlas listowia, atlas naklejek na ziemię (ślady kopyt, kamyki, koniczyna, kwiaty) i chmura. Własne ziarna losowe. Bez canvas (test w Node) zwraca puste faktury 1×1. |
 | dist/unicorn.js, starGeometry | Wspólna pulchna geometria gwiazdek. |
 | dist/animation.js, ponyAnimator | Wywoływana z render: galop i kłus z klipów modelu z kopytami przyklejonymi do drogi (STRIDE, TROT, stance), IK nóg, skok (tabela JUMP) i lądowanie, sprężyny grzywy, ogona i uszu, mruganie, oddech, życie na postoju, hamowanie, obrót, wspięcie i radość po mecie. Wyłącznie wygląd. |
 | dist/animation.js, PARTY | Oś czasu po mecie w sekundach; korzystają z niej animacja i kamera w game.js. |
 | dist/game.js, pony, horse | pony ustawia pozycję i kierunek, horse to szkielet z unicornModel. Funkcja merge łączy nieruchome siatki scenerii. |
-| dist/world.js, buildWorld, groundY | Teren, rzeka, mosty, wodospady, roślinność, domki, wyspy, brama mety, zamek i chmury. Powtarzalne obiekty to InstancedMesh w kawałkach po 48 m; update włącza tylko bliskie kawałki, setQuality przełącza poziom szczegółów. Tu jest też FINISH = 500. |
+| dist/world.js, buildWorld, groundY | Teren, rzeka, mosty, wodospady, roślinność, głazy, domki, wyspy, brama mety, zamek i chmury. Powtarzalne obiekty to InstancedMesh w kawałkach po 48 m; update włącza tylko bliskie kawałki, setQuality przełącza poziom szczegółów. Tu jest też FINISH = 500. |
+| dist/world.js, painted, earth, foliage | Materiały z fakturami. Bryły mają atrybut surf (0 tynk, 1 kora, 2 deska wzdłuż z, 3 kamień, 4 listowie, 5 deska wzdłuż x, 6 dalekie pagórki, 7 słupek) i rzutowanie z trzech stron, bez współrzędnych UV. Teren ma atrybut ground (odsunięcie od osi, przebyta droga, czy trawa). Korony to ciemniejsze kłęby plus karty liści (crown, card, leafMesh; jedna siatka instancji na kawałek). |
 | path, yaw, rainbowCols | Oś trasy i tęczowe bramy (ostatnia przed 470 m). Oś Y jest skierowana w górę, bieg odbywa się w kierunku ujemnej osi Z. |
 | quality, setQuality, measure | Poziom grafiki high albo low. Obniżany raz, gdy przez 3 s biegu średnia spada poniżej 45 kl./s; ?quality=low lub high wymusza poziom. |
 | fin, coast, COAST, again | fin to sekundy od mety. Jednorożec hamuje na 5,3 m, obraca się do gracza, kamera zjeżdża blisko, za nim widać zamek. Przez 3 s (again) nic nie restartuje biegu, a przycisk „Jeszcze raz” jest ukryty. Skok trwający na mecie dokańcza się tylko na ekranie (hang, fall). dist zostaje równe 500. |
@@ -69,7 +73,8 @@ Obserwacje z uruchomienia w Chromium 1 stycznia 2027, przed zmianami graficznymi
 - Animacja, etap 1A, część 2: drgające uszy, mruganie (czasem podwójne), oddech na postoju i po biegu, rozglądanie, przechylanie głowy i grzebanie kopytkiem w menu, grzywa i ogon na sprężynach, mocniejsze wybicie i przysiad po lądowaniu, po mecie hamowanie (galop, kłus, stanie), podskok z obrotem do gracza, wspięcie z radosnymi oczami i zarzuceniem grzywą, podskok z oczkiem i pętla radości. Blokada restartu na 3 s po mecie (zatwierdzona przez właściciela).
 - Realistyczny jednorożec (zlecenie właściciela „mniej piankowo, bardziej rzeczywiście”): gotowy model konia zamiast modelu z kodu, długa tęczowa grzywa i ogon z pasm włosów, nowa animacja na nowym szkielecie, poświata na sierści, nowy koń w trybie uproszczonym, kamera nieco bliżej w biegu, w menu i na mecie koń stoi skosem lewym bokiem. Starsze wpisy o modelu, chuście i kościach jednorożca są nieaktualne. Koń: około 34 tys. trójkątów (low 20 tys.), 6 wywołań rysowania, 55 kości; budowa około 50 ms (przy czterokrotnie spowolnionym procesorze około 185 ms); animacja z macierzami około 0,035 ms na klatkę (0,13 ms przy spowolnieniu). Do pobrania doszło około 0,95 MB (0,5 MB po gzip).
 - Nowy krajobraz (world.js). Bieg kończy się na mecie po 500 m przy zamku; limit 60 s i licznik czasu usunięte (zatwierdzone przez właściciela). Nie ma paska postępu ani przeszkód.
-- Koszt klatki na trasie: high do około 347 tys. trójkątów i 106 wywołań rysowania, low do około 250 tys. i 91. Budowa świata około 40 ms na komputerze. Granice ustalone dla high: 350 tys. i 130 (zapas trójkątów jest mały: każdy dodatek wymaga odchudzenia czegoś innego).
+- Etap 2, faktury i naturalne kształty: malowana trawa i wydeptana ścieżka z poszarpaną krawędzią, śladami kopyt i kamykami, kora i gałęzie, korony z liści (świerk z igieł), skały ze ścianami i mchem, omszałe głazy na poboczach, deski mostów i żerdzie płotów ze słojami, malowane chmury. Jednorożec ma fakturę sierści, perłowy połysk, płynące przejścia tęczy i nieco pełniejszy tułów oraz zad (build-horse.js). Mechanika, punktacja, gwiazdki i kamera bez zmian.
+- Koszt klatki na trasie (próbkowanie co 4 m): high do około 293 tys. trójkątów i 117 wywołań rysowania, low do około 221 tys. i 99. Granice ustalone dla high: 350 tys. i 130. Faktury świata zajmują około 6,3 MB pamięci karty graficznej (low około 1,6 MB). Generowanie faktur około 50 ms na komputerze (około 220 ms przy czterokrotnie spowolnionym procesorze), budowa świata około 50 ms (około 200 ms). Czas do DOMContentLoaded wzrósł z około 180 do 300 ms (przy spowolnieniu z 0,7 do 1,2 s; pomiar w Chromium z programowym GPU).
 
 ## Propozycja kolejności kroków
 
@@ -96,7 +101,10 @@ Lista nie jest zatwierdzonym zleceniem. Każdy krok wymaga osobnego polecenia w�
 - Kamera ma odrębne parametry dla pionu i poziomu. W trakcie zmiany orientacji wynik i czas mają pozostać bez zmian.
 - Meta jest na 500 m (FINISH), przy 9,6 m/s to około 52 s. Na trasie są 83 gwiazdki w odstępach po 6 m (tylko przed metą), co szósta różowa. Przy zmianie długości trasy popraw WORLD_TO, pozycję zamku i zasięg dekoracji.
 - Korytarz gry |x − path(d)| < 4 musi zostać płaski (y = 0) i pusty. Kamera (około 9 m z tyłu, 6 m wyżej) nie może wjeżdżać w bryły; korony drzew trzymaj od 7 m od osi, rzeka zajmuje od 5,4 do 10,4 m po lewej.
-- world.js ma własne ziarno losowe; zmiana kolejności losowań przestawia cały krajobraz. Nowe powtarzalne obiekty dodawaj do kinds i stawiaj przez place, a po zmianach sprawdź liczbę trójkątów i wywołań wzdłuż całej trasy.
+- world.js ma własne ziarno losowe; zmiana kolejności losowań przestawia cały krajobraz. Późniejsze ozdoby (głazy, naklejki, chmury) losują z osobnego ziarna deco. Nowe powtarzalne obiekty dodawaj do kinds i stawiaj przez place, a po zmianach sprawdź liczbę trójkątów i wywołań wzdłuż całej trasy.
+- Każda nowa bryła w world.js powinna dostać właściwy numer surf; bryły doklejaj przez insert, bo put gubi surf, a karty liści trzeba skopiować osobno (zob. kinds.island i zamek).
+- Włosie i sierść oceniaj z bliska po zmianach skali faktur: UV sierści powtarza się około 5 razy na metr.
+- Faktury sprawdzaj w przeglądarce: test w Node ich nie rysuje i nie kompiluje shaderów.
 - Tryb uproszczony rysuje konia z punktów przyczepionych do kości (horseShapes w lite.js). Po zmianie proporcji modelu popraw te punkty.
 - Animacja nie może zmieniać fizyki, wyniku ani sterowania i nie może alokować pamięci co klatkę. Galop liczony jest z przebytej drogi (at), poza skoku z air i vy, a wszystkie zegary z dt, więc pauza (dt = 0) zamraża pozę; kości zależne od sprężyn ustawiaj dopiero po ich policzeniu. Sprężyny całkują się w krokach po 1/120 s i zerują przy nowej rundzie; losowość mrugania i uszu ma własne ziarno (nie rnd()). Po zmianie fizyki skoku popraw stałe 9,7 i 19,4 w ponyAnimator.
 - Model w horse-data.js ma kości z samym przesunięciem (bez obrotu spoczynkowego) i ruch tylko wokół osi x; na tym opierają się klipy i IK. Po zmianie STRIDE lub modelu sprawdź testem, że kopyta nie wchodzą pod drogę i się nie ślizgają.
