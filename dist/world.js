@@ -59,20 +59,52 @@ const tilt=slope=>`#include <normal_fragment_maps>
 {vec3 lean=${slope};normal=normalize(normal-(lean-normal*dot(normal,lean)));}`
 const SLOPE='vec2 slopeOf(vec2 rg){return (rg*255.-128.)/127.;}\n'
 
+// --- wykończenia powierzchni (tabela MATERIALS.world) i wilgoć przy wodzie ---
+// surf = numer faktury (0..15) + 16 * numer wykończenia; bez dopłaty wykończenie ma ten sam numer co faktura
+const FINISH_NAMES=Object.keys(MATERIALS.world)
+const finishTable={value:Object.values(MATERIALS.world).map(m=>new THREE.Vector4(m.roughness,m.metalness,m.reflect||0,m.wet||0))}
+// zakręty drogi: te same liczby co w path() z game.js (test tego pilnuje)
+const BENDS=[[2.85,.057],[1.2,.112]]
+// mokro przy rzece (słabnie z odległością i wysokością nad wodą) i w mgiełce wodospadów
+const WETNESS=`float wetness(vec3 p){
+ float d=-p.z,off=p.x-(${BENDS.map(([a,f])=>a.toFixed(3)+'*sin(d*'+f.toFixed(3)+')').join('+')});
+ float away=max(max(off-(${RIVER_NEAR.toFixed(2)}),(${RIVER_FAR.toFixed(2)})-off),0.);
+ float river=(1.-smoothstep(.3,1.8,away))*(1.-smoothstep(.4,2.2,p.y+.26));
+ float fall=(1.-smoothstep(1.4,3.4,abs(mod(d-50.+42.,84.)-42.)))*step(20.,d)
+  *smoothstep(-14.6,-13.,off)*(1.-smoothstep(-10.,-8.6,off))*(1.-smoothstep(1.4,4.8,p.y));
+ return max(river,fall);
+}
+`
+// całkiem matowe powierzchnie (szorstkość bliska 1) nie mają nawet słabego połysku od słońca
+const MATTE=`#include <lights_physical_fragment>
+{float matte=1.-smoothstep(.9,.99,roughnessFactor);material.specularColor*=matte;material.specularF90*=matte;}`
+
 // --- faktury na materiałach ---
 // Bryły mają atrybut surf, który mówi, który kanał faktury szczegółów nałożyć i w którą stronę
 // biegną słoje: 0 tynk (delikatnie), 1 kora, 2 deska wzdłuż z, 3 kamień, 4 listowie,
 // 5 deska wzdłuż x, 6 dalekie pagórki, 7 słupek (słoje pionowe), 8 ciosy muru zamku.
 // relief: mapy normalnych z warstw paint.js, rzutowane z tych samych trzech stron co barwa.
 // wall: mur zamku; atrybut tower (x, z, promień) rozwija ciosy wokół wież. wind: zegar wiatru.
+// Materiał Standard dostaje szorstkość, metaliczność i odbicia z tabeli; Lambert (low) tylko wilgoć.
 function painted(material,textures,{low=false,relief=false,wall=false,wind=null}={}){
+ const pbr=!!material.isMeshStandardMaterial
  material.onBeforeCompile=shader=>{
+  shader.uniforms.finishes=finishTable
   if(relief)shader.uniforms.reliefMap={value:textures.relief.layers}
   else shader.uniforms.detailMap={value:textures.detail}
   if(wind)shader.uniforms.windTime=wind
-  let v='attribute float surf;varying float vSurf;varying vec3 vPaint;varying vec3 vPaintN;\n'
-  let begin='#include <begin_vertex>\nvSurf=surf;vPaint=position;vPaintN=normal;'
-  let f='varying float vSurf;varying vec3 vPaint;varying vec3 vPaintN;\n'
+  let v=`attribute float surf;uniform vec4 finishes[${FINISH_NAMES.length}];
+varying float vSurf;varying vec4 vFinish;varying vec3 vPaint;varying vec3 vPaintN;\n`+WETNESS
+  let begin=`#include <begin_vertex>
+vPaint=position;vPaintN=normal;
+{float code=floor(surf+.5),extra=floor(code/16.);vSurf=code-extra*16.;
+vFinish=finishes[int((extra>.5?extra:vSurf)+.5)];
+vec4 spot=vec4(position,1.);
+#ifdef USE_INSTANCING
+spot=instanceMatrix*spot;
+#endif
+if(vFinish.w>0.)vFinish.w*=wetness((modelMatrix*spot).xyz);}`
+  let f='varying float vSurf;varying vec4 vFinish;varying vec3 vPaint;varying vec3 vPaintN;\n'
   if(relief){
    v+='varying vec3 vAxisX;varying vec3 vAxisY;varying vec3 vAxisZ;\n'
    // osie bryły widziane z kamery: działają też dla obróconych instancji
@@ -118,11 +150,26 @@ function painted(material,textures,{low=false,relief=false,wall=false,wind=null}
    ${low?'':'if(k==3.)d=clamp((d-.5)*1.6+.5,0.,1.);'}
    float amp=k==0.?.42:k==6.?.55:k==8.?.6:1.;
    // cienie chłodne, światła ciepłe: jak farby, nie jak brud
-   diffuseColor.rgb*=mix(vec3(1.),mix(vec3(.5,.47,.68),vec3(1.5,1.4,1.17),d),amp);}`)
+   diffuseColor.rgb*=mix(vec3(1.),mix(vec3(.5,.47,.68),vec3(1.5,1.4,1.17),d),amp);}
+   diffuseColor.rgb*=mix(vec3(1.),vec3(.52,.57,.66),vFinish.w); // mokre ciemnieje
+   if(vFinish.z>1.2)paintSlope=vec3(0.); // kryształ ma gładkie ścianki`)
+  if(pbr)shader.fragmentShader=shader.fragmentShader
+   .replace('#include <common>','#include <common>\n'+SURROUNDINGS)
+   .replace('#include <roughnessmap_fragment>','#include <roughnessmap_fragment>\nroughnessFactor=mix(vFinish.x,.16,vFinish.w);')
+   .replace('#include <metalnessmap_fragment>','#include <metalnessmap_fragment>\nmetalnessFactor=vFinish.y;')
+   .replace('#include <lights_physical_fragment>',MATTE)
+   // odbicie liczone tylko tam, gdzie coś błyszczy: metale, szkło, kryształy i mokre
+   .replace('#include <opaque_fragment>',`{float shine=max(vFinish.z,vFinish.w*.9);
+   if(shine>0.)outgoingLight+=mirrored(normal,vViewPosition,mix(material.specularColor,vec3(.1),vFinish.w),roughnessFactor)*shine;}
+   if(vFinish.z>1.2){ // kryształy: żar od środka, jasne krawędzie i błyski wędrujące po ściankach przy ruchu
+    vec3 eye=normalize(vViewPosition),look=(vec4(reflect(-eye,normal),0.)*viewMatrix).xyz;
+    float edge=pow(1.-saturate(dot(normal,eye)),2.),glint=pow(max(0.,sin(dot(look,vec3(5.,8.,6.))+dot(vPaint,vec3(1.2,3.5,1.2)))),30.);
+    outgoingLight+=diffuseColor.rgb*.28+vec3(.72,.84,1.)*(edge*.4+glint*.65);}
+   #include <opaque_fragment>`)
   if(relief)shader.fragmentShader=shader.fragmentShader.replace('#include <normal_fragment_maps>',
    tilt('vAxisX*paintSlope.x+vAxisY*paintSlope.y+vAxisZ*paintSlope.z'))
  }
- material.customProgramCacheKey=()=>'painted'+[low,relief,wall,!!wind].map(Number).join('')
+ material.customProgramCacheKey=()=>'painted'+[pbr,low,relief,wall,!!wind].map(Number).join('')
  return material
 }
 // ziemia: trawa i ścieżka w jednym materiale, z poszarpaną, wydeptaną krawędzią.
@@ -152,6 +199,7 @@ function earth(material,textures,{low=false,relief=false,wind=null}={}){
    diffuseColor.rgb=mix(meadow,soil*vec3(.95,.91,.88),edge)*(1.-.22*rim);}`)
   if(relief)shader.fragmentShader=shader.fragmentShader.replace('#include <normal_fragment_maps>',
    tilt('(viewMatrix*vec4(slopeOf(texture2D(pathNormal,dirtUv).rg).x,0.,-slopeOf(texture2D(pathNormal,dirtUv).rg).y,0.)).xyz*dirt*1.7'))
+  if(material.isMeshStandardMaterial)shader.fragmentShader=shader.fragmentShader.replace('#include <lights_physical_fragment>',MATTE)
  }
  material.customProgramCacheKey=()=>'earth'+[low,relief,!!wind].map(Number).join('')
  return material
@@ -176,8 +224,8 @@ function foliage(textures,{wind=null}={}){
 }
 // słabszy telefon: faktury o połowie rozdzielczości (zwalnia pamięć karty graficznej)
 function shrink(textures){
- // mapy normalnych nie są rysowane na low: zwalniamy pamięć karty (wrócą, gdyby były potrzebne)
- textures.relief.layers.dispose();textures.relief.path.dispose()
+ // mapy normalnych i dno rzeki nie są rysowane na low: zwalniamy pamięć karty (wrócą, gdyby były potrzebne)
+ textures.relief.layers.dispose();textures.relief.path.dispose();textures.bed.dispose()
  if(!textures.made||textures.small)return
  textures.small=true
  for(const t of [textures.grass,textures.path]){
@@ -203,9 +251,10 @@ function buildWorld(scene,textures=paintTextures(),relief=true){
  const solid={vertexColors:true}
  const time={value:0},windTime={value:0}
  // mocniejszy sprzęt: mapy normalnych i wiatr; słabszy telefon: tańsze materiały bez nich
- const std=painted(new T.MeshStandardMaterial({...solid,roughness:.86,metalness:0}),textures,{relief,wind:windTime})
+ const plain=MATERIALS.world.plaster,look=name=>16*FINISH_NAMES.indexOf(name)
+ const std=painted(new T.MeshStandardMaterial({...solid,roughness:plain.roughness,metalness:plain.metalness}),textures,{relief,wind:windTime})
  const cheap=painted(new T.MeshLambertMaterial(solid),textures,{low:true})
- const soil=earth(new T.MeshStandardMaterial({...solid,roughness:.93,metalness:0}),textures,{relief,wind:windTime})
+ const soil=earth(new T.MeshStandardMaterial({...solid,...MATERIALS.ground}),textures,{relief,wind:windTime})
  const soilCheap=earth(new T.MeshLambertMaterial(solid),textures,{low:true})
  const leafMat=foliage(textures,{wind:windTime}),leafCheap=foliage(textures)
  const decalMat=new T.MeshLambertMaterial({map:textures.decals,vertexColors:true,transparent:true,depthWrite:false,alphaTest:.04,
@@ -353,7 +402,7 @@ function buildWorld(scene,textures=paintTextures(),relief=true){
     const m=bag(),white=C(0xfff3e0)
     lathe(m,[0,0,0],[[.17,-.05],[.13,.18],[.105,.42],[.15,.6]],9,white)
     const edge=C(0xffe6d0),hi=mix(C(cap),C(0xffffff),.18),lo=C(cap)
-    lathe(m,[0,.55,0],[[0,.06],[.34,0],[.47,.04],[.46,.13],[.36,.28],[.2,.38],[0,.42]],14,i=>i<2?edge:mix(lo,hi,(i-2)/4))
+    surfaced(m,look('mushroom'),()=>lathe(m,[0,.55,0],[[0,.06],[.34,0],[.47,.04],[.46,.13],[.36,.28],[.2,.38],[0,.42]],14,i=>i<2?edge:mix(lo,hi,(i-2)/4)))
     for(const [a,r,h] of [[0,0,.42],[.4,.29,.33],[2.4,.3,.32],[4.3,.28,.33],[5.5,.43,.18]])
      blob(m,[Math.cos(a)*r,.55+h,Math.sin(a)*r],[.075,.035,.075],0xffffff,0xfff0f0,{nu:3,nv:6})
     insert(b,finish(m),null,matrix(x,0,z,k,k,k,0,0,tilt))}}),
@@ -369,13 +418,14 @@ function buildWorld(scene,textures=paintTextures(),relief=true){
      const rr=ring?(ring>1?.16*(j%2?.6:1):.06):0,y=ring>1?.01:.03
      const px=Math.cos(t)*rr,pz=Math.sin(t)*rr
      return [V(x+px,h+y*1.4+pz*-.3,z+pz+.02),ring>1?petal:core]})
+    tag(b,from,look('petal'))
     swaying(b,from,y=>.05*Math.pow(clamp01(y/h),1.6))}}),
   tuft:make(b=>{
    for(let i=0;i<7;i++){
     const a=i*2.4,r=.04+.035*i,h=.22+.04*(i%3)*2
     const cone=new T.ConeGeometry(.045,h,3,1,true);cone.translate(0,h/2,0)
     put(b,cone,C(i%2?0x74c247:0xa8e25e),matrix(Math.cos(a)*r,-.02,Math.sin(a)*r,1,1,1,Math.sin(a)*.35,0,-Math.cos(a)*.35))}
-   swaying(b,0,y=>.085*Math.pow(clamp01(y/.36),1.6))}),
+   tag(b,0,look('petal'));swaying(b,0,y=>.085*Math.pow(clamp01(y/.36),1.6))}),
   fence:make(b=>{ // jedno przęsło długości 2 m wzdłuż osi z; drewno lekko krzywe
    surfaced(b,7,()=>lathe(b,[0,0,0],[[.105,-.1],[.084,.34],[.093,.78],[.112,.82],[.085,.93],[0,.97]],7,(i)=>C(i>3?0xd9a469:0xb57b49)))
    tube(b,[[0,.38,0],[.028,.35,-.65],[-.012,.365,-1.35],[0,.36,-2]],.052,.048,0xcd9560,up,5,6,2)
@@ -386,7 +436,7 @@ function buildWorld(scene,textures=paintTextures(),relief=true){
     const one=bag(),base=C(c),light=mix(base,C(0xffffff),.65)
     lathe(one,[0,0,0],[[r*.75,-.05],[r,h*.68],[0,h]],6,i=>i===2?light:i?mix(base,light,.35):base)
     put(g,finish(one),null,matrix(x,0,z,1,1,1,tx,0,tz))}
-   const flat=finish(g).toNonIndexed();flat.computeVertexNormals();put(b,flat)
+   const flat=finish(g).toNonIndexed();flat.computeVertexNormals();surfaced(b,look('crystal'),()=>put(b,flat))
    for(const [x,z,r] of [[.2,-.1,.24],[-.25,.25,.2],[.3,.35,.14]])rock(b,[x,.04,z],[r,r*.65,r],{detail:0,cover:.8})}),
   pebbles:make(b=>{ // drobne kamienie na skraju drogi
    for(const [x,z,r,c] of [[0,0,.17,0xe8d6c0],[.16,.5,.1,0xc9ada0],[-.12,.88,.08,0xf2e4c8],[.08,1.5,.12,0xbfa8a6]])
@@ -409,16 +459,16 @@ function buildWorld(scene,textures=paintTextures(),relief=true){
  function cottage(b,roofColor,wallColor){
   const wall=C(wallColor),base=mix(wall,C(0x8a6a8c),.28),roof=C(roofColor),light=mix(roof,C(0xffffff),.3)
   surfaced(b,0,()=>lathe(b,[0,0,0],[[1.62,-.1],[1.6,.25],[1.48,.3],[1.4,1.3],[1.46,2.15]],20,i=>i<3?base:wall))
-  surfaced(b,3,()=>lathe(b,[0,2.02,0],[[1.4,.12],[2.08,0],[2.1,.14],[1.62,.42],[1.05,.92],[.55,1.55],[.2,1.95],[0,2.08]],20,(i,a)=>mix(roof,light,(i%2)*.55+i*.04)))
-  blob(b,[0,4.14,0],[.17,.17,.17],0xffe066,0xffb02c,{nu:4,nv:8})
+  surfaced(b,3+look('roof'),()=>lathe(b,[0,2.02,0],[[1.4,.12],[2.08,0],[2.1,.14],[1.62,.42],[1.05,.92],[.55,1.55],[.2,1.95],[0,2.08]],20,(i,a)=>mix(roof,light,(i%2)*.55+i*.04)))
+  blob(b,[0,4.14,0],[.17,.17,.17],0xffe066,0xffb02c,{nu:4,nv:8,surf:look('gold')})
   box(b,-.75,3.05,-.45,.38,1.05,.38,0xd9775f,0,0,0,3);box(b,-.75,3.62,-.45,.52,.14,.52,0xfff0d6,0,0,0,3)
   // drzwi i okna patrzą w stronę +z
   const door=(w,h,color,z)=>{box(b,0,h/2,z,w,h,.12,color,0,0,0,7);surfaced(b,7,()=>put(b,new T.CylinderGeometry(w/2,w/2,.12,14,1,false,Math.PI/2,Math.PI),C(color),matrix(0,h,z,1,1,1,Math.PI/2,0,0)))}
   door(.92,.95,0xfff0d6,1.4);door(.72,.93,0x8d4f8f,1.46)
-  blob(b,[.2,.68,1.55],[.065,.065,.05],0xffe066,0xffc02c,{nu:3,nv:6})
+  blob(b,[.2,.68,1.55],[.065,.065,.05],0xffe066,0xffc02c,{nu:3,nv:6,surf:look('gold')})
   for(const a of [-.85,.85,Math.PI-.9]){
    const x=Math.sin(a)*1.43,z=Math.cos(a)*1.43,at=(dx,dy,dz)=>[x+Math.cos(a)*dx+Math.sin(a)*dz,1.22+dy,z-Math.sin(a)*dx+Math.cos(a)*dz]
-   put(b,new T.CircleGeometry(.3,16),C(0xffe9a0),matrix(...at(0,0,.07),1,1,1,0,a,0))
+   surfaced(b,look('glass'),()=>put(b,new T.CircleGeometry(.3,16),C(0xffe9a0),matrix(...at(0,0,.07),1,1,1,0,a,0)))
    put(b,new T.TorusGeometry(.32,.07,6,18),C(0xfffaf0),matrix(...at(0,0,.07),1,1,1,0,a,0))
    box(b,...at(0,0,.09),.6,.05,.04,0xfffaf0,0,a);box(b,...at(0,0,.09),.05,.6,.04,0xfffaf0,0,a)
    box(b,...at(0,-.43,.13),.72,.17,.22,0xa5643f,0,a,0,7)
@@ -580,6 +630,7 @@ function buildWorld(scene,textures=paintTextures(),relief=true){
     }`,
    fragmentShader:`uniform float time;varying vec2 vUv;varying vec3 vW;
     ${uniforms.waveMap?'uniform sampler2D waveMap;\nvec2 ripple(vec2 uv){return (texture2D(waveMap,uv).rg*255.-128.)/127.;}':''}
+    ${uniforms.bedMap?'uniform sampler2D bedMap;':''}
     #include <fog_pars_fragment>
     void main(){${fragment}
     #include <colorspace_fragment>
@@ -592,7 +643,10 @@ function buildWorld(scene,textures=paintTextures(),relief=true){
  const waveMap={value:textures.relief.waves}
  // rzeka: trzy skale fal z jednej mapy nachyleń (drobne zmarszczki, nurt wzdłuż koryta, łagodna fala),
  // odbicie nieba zależne od kąta i słoneczne błyski, które z daleka gasną (bez migotania).
+ // Przezroczystość jest udawana w shaderze: dno (piasek i otoczaki z paint.js) leży w głębi pod taflą,
+ // płycej przy brzegach, więc nie ma sortowania przezroczystych siatek ani drugiego rysowania pikseli.
  // Prędkości razy 1000 są całkowite, więc zegar zawija się bez skoku.
+ const {river,fall}=MATERIALS.water,glint=Math.round(1/(river.roughness*river.roughness))
  const riverMat=water(`vec2 p=vec2(vUv.x*4.85,vUv.y);
   vec2 small=ripple(p*.82+vec2(.06,.31)*time);
   vec2 flow=ripple(vec2(p.x*.43+sin(p.y*.27)*.07,p.y*.11+time*.13));
@@ -600,23 +654,28 @@ function buildWorld(scene,textures=paintTextures(),relief=true){
   vec3 view=cameraPosition-vW;float dist=length(view);view/=dist;
   // w oddali fale łagodnieją, żeby rzeka nie śnieżyła i została niebieska
   float near=1.-.6*smoothstep(12.,45.,dist);
-  vec2 lean=(small*.2+flow*vec2(.36,.16)+wave*.24)*near;
+  vec2 lean=(small*.11+flow*vec2(.22,.1)+wave*.17)*near;
   vec3 n=normalize(vec3(-lean.x,1.,lean.y));
   vec3 mirror=reflect(-view,n);
-  float fresnel=pow(1.-max(dot(n,view),0.),3.),mid=sin(vUv.x*3.1416);
-  vec3 body=mix(${linear(0x4ccfe6)},${linear(0x1793d6)},mid*mid);
-  body*=1.+(flow.x*.22+flow.y*.1+wave.x*.2+small.y*.07)*near;
+  float fresnel=pow(1.-max(dot(n,view),0.),3.),mid=sin(vUv.x*3.1416),bank=min(vUv.x,1.-vUv.x);
+  float depth=.1+.8*smoothstep(0.,.34,bank);
+  vec2 under=vW.xz-view.xz/max(view.y,.22)*depth*.6+lean*.45;
+  vec3 floor_=texture2D(bedMap,under*.52).rgb;floor_*=floor_; // do przestrzeni liniowej
+  floor_*=1.35*exp(-depth*vec3(1.5,.3,.14)); // woda pochłania czerwień
+  vec3 body=mix(${linear(0x52d6ee)},${linear(0x1795dc)},mid*mid);
+  body*=1.+(flow.x*.14+flow.y*.06+wave.x*.12+small.y*.04)*near;
+  body=mix(body,floor_,mix(.86,.16,smoothstep(.1,.8,depth)));
   vec3 sky=mix(${linear(0xa9e0fb)},${linear(0x4aa4ee)},clamp(mirror.y*1.4,0.,1.));
-  vec3 c=mix(body,sky,clamp(.05+fresnel*.75+(mirror.x*.5-lean.y*.35)*.4*near,0.,.6));
+  vec3 c=mix(body,sky,clamp((.03+fresnel*.72+(mirror.x*.5-lean.y*.35)*.28*near)*(.55+.45*smoothstep(.02,.24,bank)),0.,.55));
   float sun=max(dot(mirror,vec3(-.34,.52,-.78)),0.);
-  c+=vec3(1.,.97,.9)*(pow(sun,90.)*(1.-smoothstep(14.,40.,dist))*.9+pow(sun,12.)*.12);
-  float foam=smoothstep(.12,.02,min(vUv.x,1.-vUv.x)+flow.x*.05+small.y*.02);
-  gl_FragColor=vec4(mix(c,vec3(.92,.97,1.),foam*.75),1.);`,false,{waveMap})
+  c+=vec3(1.,.97,.9)*(pow(sun,${glint}.)*(1.-smoothstep(14.,40.,dist))*.6+pow(sun,12.)*.09);
+  float foam=smoothstep(.06,.008,bank+flow.x*.03+small.y*.01);
+  gl_FragColor=vec4(mix(c,vec3(.92,.97,1.),foam*.55),1.);`,false,{waveMap,bedMap:{value:textures.bed}})
  const fallMat=water(`vec2 slow=ripple(vec2(vUv.x*1.4,vUv.y*.8-time*.72)),fast=ripple(vec2(vUv.x*3.1+.37,vUv.y*2.1-time*1.7));
   float s=sin(vUv.x*23.+sin(vUv.x*9.)*2.+slow.x*4.)*.5+.5;
   float run=slow.y*.75+fast.y*.5;
   vec3 c=mix(${linear(0x45bcee)},vec3(1.),clamp(s*.34+run*.75+.16+smoothstep(.8,1.,vUv.y)*.8,0.,1.));
-  c+=pow(max(fast.x,0.),2.)*.35;
+  c+=pow(max(fast.x,0.),2.)*${((1-fall.roughness)*.45).toFixed(2)};
   float edge=smoothstep(0.,.16,vUv.x+slow.x*.06)*smoothstep(1.,.84,vUv.x+slow.x*.06);
   gl_FragColor=vec4(c,edge*.93);`,true,{waveMap})
  // słabszy telefon: kilka sinusów bez faktur
@@ -779,18 +838,18 @@ function buildWorld(scene,textures=paintTextures(),relief=true){
  const gate=make(b=>{
   for(let row=0;row<2;row++)for(let i=0;i<16;i++){
    const x=-4+i*.5+.25
-   box(b,x,.012,-.25+row*.5,.5,.012,.5,(i+row)%2?0x6a3f8f:0xfffaf0)}
+   box(b,x,.012,-.25+row*.5,.5,.012,.5,(i+row)%2?0x6a3f8f:0xfffaf0,0,0,0,look('paint'))}
   for(const s of [-1,1]){
-   for(let i=0;i<10;i++)lathe(b,[s*4.55,i*.6,0],[[.2,0],[.2,.6]],12,i%2?0xfffaf0:0xff6fae)
-   blob(b,[s*4.55,6.35,0],[.42,.42,.42],0xffe884,0xffae18,{nu:8,nv:14})
+   for(let i=0;i<10;i++)surfaced(b,look('paint'),()=>lathe(b,[s*4.55,i*.6,0],[[.2,0],[.2,.6]],12,i%2?0xfffaf0:0xff6fae))
+   blob(b,[s*4.55,6.35,0],[.42,.42,.42],0xffe884,0xffae18,{nu:8,nv:14,surf:look('gold')})
    for(const [x,y,c] of [[.35,6.75,0x45c3f7],[-.3,7.05,0xa978f5],[.1,7.45,0xff6185]]){
-    blob(b,[s*4.55+x,y,0],[.3,.38,.3],c,c,{nu:7,nv:10})}}
+    blob(b,[s*4.55+x,y,0],[.3,.38,.3],c,c,{nu:7,nv:10,surf:look('paint')})}}
   for(let i=0;i<18;i++)for(let row=0;row<2;row++)
-   box(b,-4.25+i*.5,5.38+row*.44,0,.5,.44,.1,(i+row)%2?0x6a3f8f:0xfffaf0)
-  for(const y of [5.12,6.1])tube(b,[[-4.5,y,0],[0,y,0],[4.5,y,0]],.09,.09,0xffc42e,up,8,8)
+   box(b,-4.25+i*.5,5.38+row*.44,0,.5,.44,.1,(i+row)%2?0x6a3f8f:0xfffaf0,0,0,0,look('cloth'))
+  for(const y of [5.12,6.1])tube(b,[[-4.5,y,0],[0,y,0],[4.5,y,0]],.09,.09,0xffc42e,up,8,8,look('gold'))
   for(let i=0;i<13;i++){ // chorągiewki
    const flag=new T.ConeGeometry(.2,.45,4);flag.rotateX(Math.PI)
-   put(b,flag,C([0xff5c9d,0xff9a3c,0xffd93d,0x5fd98a,0x45c3f7,0xa978f5][i%6]),matrix(-3.9+i*.65,4.82,0,1,1,.25))}
+   surfaced(b,look('cloth'),()=>put(b,flag,C([0xff5c9d,0xff9a3c,0xffd93d,0x5fd98a,0x45c3f7,0xa978f5][i%6]),matrix(-3.9+i*.65,4.82,0,1,1,.25)))}
  })
  const gateMesh=solidMesh(gate,root);gateMesh.position.set(path(FINISH),0,-FINISH);gateMesh.rotation.y=-yaw(FINISH);gateMesh.updateMatrix()
 
@@ -803,14 +862,14 @@ function buildWorld(scene,textures=paintTextures(),relief=true){
    b.tower??=[];while(b.tower.length<from*3)b.tower.push(0)
    for(let i=from;i<b.pos.length/3;i++)b.tower.push(x,z,r)
    const c=C(roof),light=mix(c,C(0xffffff),.35),rh=r*2.7
-   lathe(b,[x,h,z],[[r*.7,.05],[r*1.48,0],[r*1.12,rh*.14],[r*.6,rh*.45],[r*.22,rh*.8],[0,rh]],18,(i,a)=>mix(c,light,(i%2)*.4+i*.09))
+   surfaced(b,look('roof'),()=>lathe(b,[x,h,z],[[r*.7,.05],[r*1.48,0],[r*1.12,rh*.14],[r*.6,rh*.45],[r*.22,rh*.8],[0,rh]],18,(i,a)=>mix(c,light,(i%2)*.4+i*.09)))
    box(b,x,h+rh+r*.5,z,.09,r*1.15,.09,0xfff0d6)
    const pennant=new T.ConeGeometry(.42,1.4,3);pennant.rotateZ(-Math.PI/2)
-   put(b,pennant,C(flag),matrix(x+.72,h+rh+r*.9,z,1,1,.15))
-   blob(b,[x,h+rh+r*1.12,z],[.14,.14,.14],0xffe884,0xffae18,{nu:4,nv:8})
+   surfaced(b,look('cloth'),()=>put(b,pennant,C(flag),matrix(x+.72,h+rh+r*.9,z,1,1,.15)))
+   blob(b,[x,h+rh+r*1.12,z],[.14,.14,.14],0xffe884,0xffae18,{nu:4,nv:8,surf:look('gold')})
    for(let k=0;k<3;k++){
     const y=h*(.3+k*.22)
-    box(b,x,y,z+r+.02,r*.34,r*.55,.1,0x6a4aa8);blob(b,[x,y+r*.27,z+r+.02],[r*.17,r*.17,.06],0x6a4aa8,0x6a4aa8,{nu:4,nv:8})}
+    box(b,x,y,z+r+.02,r*.34,r*.55,.1,0x6a4aa8,0,0,0,look('glass'));blob(b,[x,y+r*.27,z+r+.02],[r*.17,r*.17,.06],0x6a4aa8,0x6a4aa8,{nu:4,nv:8,surf:look('glass')})}
   }
   function curtain(x,z,w,h){
    box(b,x,h/2,z,w,h,1.4,wall,0,0,0,8);box(b,x,h,z,w+.1,.25,1.6,shade)
@@ -819,16 +878,16 @@ function buildWorld(scene,textures=paintTextures(),relief=true){
   curtain(-6.4,0,6.4,4.4);curtain(6.4,0,6.4,4.4)
   curtain(0,-.3,6,6.2)
   // brama: łuk ze złotą obwódką
-  box(b,0,1.75,.45,3.5,3.5,.12,0x6a3f7f)
-  put(b,new T.CylinderGeometry(1.75,1.75,.12,24,1,false,Math.PI/2,Math.PI),C(0x6a3f7f),matrix(0,3.5,.45,1,1,1,Math.PI/2,0,0))
-  put(b,new T.TorusGeometry(1.86,.22,8,28,Math.PI),trim,matrix(0,3.5,.55))
-  for(const s of [-1,1])box(b,s*1.86,1.75,.55,.4,3.5,.35,0xffc93d)
-  blob(b,[0,5.75,.5],[.55,.55,.2],0xffe884,0xffae18,{nu:6,nv:10})
+  box(b,0,1.75,.45,3.5,3.5,.12,0x6a3f7f,0,0,0,look('paint'))
+  surfaced(b,look('paint'),()=>put(b,new T.CylinderGeometry(1.75,1.75,.12,24,1,false,Math.PI/2,Math.PI),C(0x6a3f7f),matrix(0,3.5,.45,1,1,1,Math.PI/2,0,0)))
+  surfaced(b,look('gold'),()=>put(b,new T.TorusGeometry(1.86,.22,8,28,Math.PI),trim,matrix(0,3.5,.55)))
+  for(const s of [-1,1])box(b,s*1.86,1.75,.55,.4,3.5,.35,0xffc93d,0,0,0,look('gold'))
+  blob(b,[0,5.75,.5],[.55,.55,.2],0xffe884,0xffae18,{nu:6,nv:10,surf:look('gold')})
   tower(-3.4,.3,1.25,8.2,0xff6fae,0x45c3f7);tower(3.4,.3,1.25,8.2,0xff6fae,0x45c3f7)
   tower(-10.2,0,1.6,7,0x8f6fe0,0xff6185);tower(10.2,0,1.6,7,0x8f6fe0,0xff6185)
   // donżon z tyłu
   box(b,0,5,-4.5,8,10,4,wall,0,0,0,8);box(b,0,10,-4.5,8.4,.4,4.4,shade)
-  for(const x of [-2.4,0,2.4]){box(b,x,8.2,-2.45,.8,1.3,.1,0x6a4aa8);blob(b,[x,8.85,-2.45],[.4,.4,.06],0x6a4aa8,0x6a4aa8,{nu:4,nv:8})}
+  for(const x of [-2.4,0,2.4]){box(b,x,8.2,-2.45,.8,1.3,.1,0x6a4aa8,0,0,0,look('glass'));blob(b,[x,8.85,-2.45],[.4,.4,.06],0x6a4aa8,0x6a4aa8,{nu:4,nv:8,surf:look('glass')})}
   tower(0,-4.6,2.1,13,0x4fb4f0,0xffd93d)
   tower(-4.6,-3.6,1.05,11.4,0xa978f5,0xff9a3c);tower(4.6,-3.6,1.05,11.4,0xa978f5,0xff9a3c)
   for(const s of [-1,1]){
@@ -851,9 +910,12 @@ function buildWorld(scene,textures=paintTextures(),relief=true){
   material.customProgramCacheKey=()=>'haze-'+name
   return material
  }
- const stoneWalls=options=>hazed(painted(new T.MeshLambertMaterial({vertexColors:true,emissive:0x2a1c28}),textures,options))
- const castleMat=stoneWalls({relief,wall:relief,low:!relief}),castle=new T.Mesh(castleGeo,castleMat),castleX=path(CASTLE_D-6)
- castle.position.set(castleX,0,-CASTLE_D);root.add(castle);tiers(castle,castleMat,stoneWalls({low:true}))
+ // mocniejszy sprzęt: Standard, żeby złocenia, dachy i okna błyszczały jak w reszcie świata
+ const stoneWalls=(Kind,options,finish={})=>hazed(painted(new Kind({vertexColors:true,emissive:0x2a1c28,...finish}),textures,options))
+ const {roughness,metalness}=MATERIALS.world.castle
+ const castleMat=stoneWalls(T.MeshStandardMaterial,{relief,wall:relief,low:!relief},{roughness,metalness})
+ const castle=new T.Mesh(castleGeo,castleMat),castleX=path(CASTLE_D-6)
+ castle.position.set(castleX,0,-CASTLE_D);root.add(castle);tiers(castle,castleMat,stoneWalls(T.MeshLambertMaterial,{low:true}))
  castle.add(still(leafMesh(castleGeo.userData.cards.map(c=>[new T.Matrix4(),c]),hazed(foliage(textures)))))
 
  // --- chmury wędrują razem z kamerą ---
