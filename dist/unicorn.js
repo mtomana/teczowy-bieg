@@ -59,6 +59,41 @@ function sweep(b,points,{out,radius,flat=1,color,seg=16,around=8,closed=false}){
   return [p,typeof color==='function'?color(u,a):color]})
 }
 
+// --- zakamarki: siatka trafia do kostek, a z punktu na powierzchni wychodzi wachlarz krótkich promieni ---
+// reach: jak daleko szukać osłony (m); floor: wysokość ziemi, która też zasłania.
+// Zwraca mark(x,y,z) i at(punkt, normalna): 0 otwarte niebo, 1 całkiem zasłonięte.
+const RAYS=new Float64Array(Array.from({length:26},(_,i)=>{const y=1-(i+.5)/13,r=Math.sqrt(1-y*y),a=i*2.399963;return [Math.cos(a)*r,y,Math.sin(a)*r]}).flat())
+function occluder(pos,idx,reach,floor=-Infinity){
+ const cell=reach/5,low=[Infinity,Infinity,Infinity],high=[-Infinity,-Infinity,-Infinity]
+ for(let i=0;i<pos.length;i++){const k=i%3;low[k]=Math.min(low[k],pos[i]);high[k]=Math.max(high[k],pos[i])}
+ const [x0,y0,z0]=low.map(v=>v-cell),[nx,ny,nz]=low.map((v,k)=>Math.ceil((high[k]-v)/cell)+3)
+ const full=new Uint8Array(nx*ny*nz)
+ const slot=(x,y,z)=>{const i=Math.floor((x-x0)/cell),j=Math.floor((y-y0)/cell),k=Math.floor((z-z0)/cell)
+  return i<0||j<0||k<0||i>=nx||j>=ny||k>=nz?-1:(k*ny+j)*nx+i}
+ const mark=(x,y,z)=>{const s=slot(x,y,z);if(s>=0)full[s]=1}
+ for(let t=0;t<idx.length;t+=3){
+  const a=idx[t]*3,b=idx[t+1]*3,c=idx[t+2]*3
+  const edge=(p,q)=>Math.hypot(pos[p]-pos[q],pos[p+1]-pos[q+1],pos[p+2]-pos[q+2])
+  const n=Math.max(1,Math.ceil(Math.max(edge(a,b),edge(b,c),edge(c,a))/(cell*.75)))
+  for(let i=0;i<=n;i++)for(let j=0;i+j<=n;j++){
+   const u=i/n,v=j/n,w=1-u-v
+   mark(pos[a]*w+pos[b]*u+pos[c]*v,pos[a+1]*w+pos[b+1]*u+pos[c+1]*v,pos[a+2]*w+pos[b+2]*u+pos[c+2]*v)}}
+ function at(x,y,z,ax,ay,az){ // bez tablic i funkcji pomocniczych: to najgorętsza pętla budowy
+  let hit=0,all=0
+  const sx=x+ax*cell*1.2-x0,sy=y+ay*cell*1.2-y0,sz=z+az*cell*1.2-z0,under=floor-y0,per=1/cell
+  for(let r=0;r<RAYS.length;r+=3){
+   const dx=RAYS[r],dy=RAYS[r+1],dz=RAYS[r+2],w=dx*ax+dy*ay+dz*az
+   if(w<.25)continue
+   all+=w
+   for(let s=1;s<=5;s++){
+    const t=s*cell,py=sy+dy*t,i=Math.floor((sx+dx*t)*per),j=Math.floor(py*per),k=Math.floor((sz+dz*t)*per)
+    if(py<under||i>=0&&j>=0&&k>=0&&i<nx&&j<ny&&k<nz&&full[(k*ny+j)*nx+i]){hit+=w*(1-(s-1)/6);break}}}
+  // lekki próg: wypukłe powierzchnie nie powinny zacieniać same siebie
+  return all?clamp01((hit/all-.08)/.8):0
+ }
+ return {mark,at}
+}
+
 // --- dane modelu ---
 function unpack(text,Type){
  const raw=atob(text),bytes=new Uint8Array(raw.length)
@@ -98,7 +133,8 @@ function horseRig(pony){
   const {centre,out,right,up,radius}=eyeBasis(eye)
   const top=centre.clone().addScaledVector(up,radius*1.12)
   bone('Lid_'+eye.side,'Head',top.x,top.y,top.z).quaternion.setFromRotationMatrix(new T.Matrix4().makeBasis(right,up,out))}
- return {pony,bones,id,at,meshes:[],skeleton:null,setQuality(){}}
+ // feet: dla każdej nogi [x, z] podeszwy w układzie kucyka i jej wysokość nad drogą (animation.js)
+ return {pony,bones,id,at,meshes:[],skeleton:null,feet:new Float32Array(12),setQuality(){}}
 }
 function eyeBasis(eye){
  const centre=V(...eye.centre),radius=eye.radius,side=Math.sign(centre.x)
@@ -222,6 +258,33 @@ function picture(uri,apply,colour){
  image.src=uri
 }
 
+// --- zacienienie sierści: zakamarki z modelu, zagłębienia przy nasadach nóg i pas pod grzywą ---
+// Wpisane w barwę wierzchołków, więc porusza się razem ze skórą i nic nie kosztuje w klatce.
+function coatShade(rig,{pos,norm,si,sw},idx){
+ const {joints,belly,neck}=SHADE.unicorn,near=occluder(pos,idx,.45),count=pos.length/3,out=new Float32Array(count)
+ const named=names=>new Set(names.map(name=>rig.id[name]))
+ const legs=named(['Front_Upper_L','Front_Upper_R','Hind_Upper_L','Hind_Upper_R']),torso=named(['Hips','Spine','Chest'])
+ // linie grzebienia, pod którymi leży grzywa (lewa strona szyi szeroko, prawa wąsko)
+ const crest=crestLine(),left=[],right=[]
+ for(let s=0;s<HORSE_DATA.crest.length-1;s+=.25){const c=crest(s)
+  for(const t of [0,.5,1]){left.push(c.top.clone().lerp(c.left[0],t),c.left[0].clone().lerp(c.left[1],t));right.push(c.top.clone().lerp(c.right[0],t))}}
+ const closest=(list,p)=>list.reduce((d,q)=>Math.min(d,q.distanceToSquared(p)),Infinity),p=V()
+ for(let k=0;k<count;k++){
+  p.set(pos[k*3],pos[k*3+1],pos[k*3+2])
+  let leg=0,body=0
+  for(let j=0;j<4;j++){const i=si[k*4+j],w=sw[k*4+j];if(legs.has(i))leg+=w;else if(torso.has(i))body+=w}
+  // skóra dzielona przez nogę i tułów to fałd między nimi; od spodu ciemniejszy
+  const fold=Math.min(1,5*leg*body)*(1-.4*ease(1.1,1.6,p.y))
+  // powierzchnie patrzące w dół dostają mniej światła z nieba
+  const down=p.y>.6?Math.max(0,-norm[k*3+1]-.15):0
+  let ao=Math.min(.85,Math.max(near.at(p.x,p.y,p.z,norm[k*3],norm[k*3+1],norm[k*3+2]),fold*.75)*joints+down*belly)
+  if(p.y>1.3&&p.z<-.2){
+   const under=Math.max(1-ease(.05,.3,Math.sqrt(closest(left,p))),.6*(1-ease(.02,.15,Math.sqrt(closest(right,p)))))
+   ao=Math.max(ao,under*neck)}
+  out[k]=ao}
+ return out
+}
+
 // --- sierść ---
 function coat(rig){
  const p=part(HORSE_DATA.coat),b={pos:p.pos,norm:p.norm,col:p.col,idx:p.lods[0]}
@@ -234,6 +297,8 @@ function coat(rig){
    const i=p.si[k*4+j],w=p.sw[k*4+j],moved=i===spine||i===chest?w*f:0
    pairs.push([i,w-moved],[breath,moved])}
   weigh(b,pairs)}
+ rig.coatShade=coatShade(rig,p,p.lods[0])
+ for(let i=0;i<b.col.length;i++)b.col[i]*=1-rig.coatShade[i/3|0]*(1-SHADE.tint[i%3])
  const g=skinned(b,{uv:p.uv})
  const {roughness,metalness,satin}=MATERIALS.unicorn.coat
  const material=softLight(new T.MeshStandardMaterial({vertexColors:true,roughness,metalness,color:0xefedf0}),{rim:.34,lift:.05,grain:.55,pearl:.62,satin,fur:furTexture()})
@@ -374,12 +439,15 @@ function strandTexture(){
 }
 // pasmo wzdłuż punktów: trzy rzędy wierzchołków (lekko wypukłe), u w poprzek, v od nasady do końca.
 // outward(t,p) wskazuje, w którą stronę pasmo jest „na zewnątrz”, colour(t) i bind(t,p) dają barwę i wagi.
-function ribbon(b,points,{width,seg,outward,colour,bind}){
+function ribbon(b,points,{width,seg,outward,colour,bind,depth=t=>t}){
  const curve=new T.CatmullRomCurve3(points,false,'centripetal'),base=b.pos.length/3,side=V(),n=V()
  for(let i=0;i<=seg;i++){
   const t=i/seg,p=curve.getPoint(t),d=curve.getTangent(t),out=outward(t,p)
   side.crossVectors(d,out).normalize();n.crossVectors(side,d).normalize()
   const w=width*(.55+.45*ease(0,.25,t))*(1-.8*t*t*t),c=colour(t),pairs=bind(t,p)
+  // nasada pasma, przy skórze, leży w cieniu pozostałych
+  const dim=SHADE.unicorn.hair*(1-ease(0,.4,depth(t)))
+  c.r*=1-dim*(1-SHADE.tint[0]);c.g*=1-dim*(1-SHADE.tint[1]);c.b*=1-dim*(1-SHADE.tint[2])
   for(let j=0;j<3;j++){
    const u=j/2,q=p.clone().addScaledVector(side,(u-.5)*w).addScaledVector(n,j===1?w*.22:0)
    const m=n.clone().addScaledVector(side,(u-.5)*.7).normalize()
@@ -473,7 +541,7 @@ function tailLocks(b,rig){
    const a=angle+turn*v,r=(.04+spread*Math.sin(Math.PI*Math.min(1,v*.93))+.012*Math.sin(v*11+phase))*(.25+.75*ease(0,.22,v))
    points.push(p.addScaledVector(side,Math.sin(a)*r*1.15).addScaledVector(top,Math.cos(a)*r*.8));values.push(v)}
   const colour=hairColour(angle/(Math.PI*2)*6+rand()*.6,.88+rand()*.16)
-  ribbon(b,points,{width:.09+rand()*.065,seg:13,colour:t=>colour(t*.8),bind:t=>bind(from+(to-from)*t),
+  ribbon(b,points,{width:.09+rand()*.065,seg:13,colour:t=>colour(t*.8),bind:t=>bind(from+(to-from)*t),depth:t=>(from+(to-from)*t)*1.5,
    outward:(t,p)=>{const v=from+(to-from)*t,o=p.clone().sub(curve.getPointAt(v));return o.lengthSq()<1e-6?V(0,0,1):o.normalize()}})
  }
  for(let i=0;i<32;i++)lock(i,32,.18+rand()*.09)
@@ -508,6 +576,35 @@ function unicornModel(pony,lite){
  const hairQuality=hair(rig)
  rig.setQuality=quality=>{coatQuality(quality);detailQuality(quality);hairQuality(quality)}
  return rig
+}
+
+// --- miękkie cienie kontaktowe: kilka krążków z zanikającym brzegiem w jednej siatce ---
+// set(numer, x, z, promień w bok, promień wzdłuż, obrót, krycie w środku); bez alokacji w klatce
+function contactShadows(count,colour){
+ // profile [promień, krycie]: krążek 0 (tułów) ma szerszy środek, kopyta bardziej miękki
+ const BODY=[[0,1],[.62,.86],[.84,.42],[1,0]],HOOFS=[[0,1],[.45,.8],[.74,.34],[1,0]],SEG=20,SIZE=1+(HOOFS.length-1)*SEG
+ const pos=new Float32Array(count*SIZE*3),col=new Float32Array(count*SIZE*4).fill(1),idx=[]
+ for(let d=0;d<count;d++){
+  const base=d*SIZE,at=(r,i)=>base+1+(r-1)*SEG+i%SEG
+  for(let i=0;i<SEG;i++){
+   idx.push(base,at(1,i+1),at(1,i))
+   for(let r=1;r<HOOFS.length-1;r++)idx.push(at(r,i),at(r,i+1),at(r+1,i),at(r,i+1),at(r+1,i+1),at(r+1,i))}}
+ const g=new T.BufferGeometry()
+ g.setAttribute('position',new T.BufferAttribute(pos,3));g.setAttribute('color',new T.BufferAttribute(col,4));g.setIndex(idx)
+ const mesh=new T.Mesh(g,new T.MeshBasicMaterial({color:colour,vertexColors:true,transparent:true,depthWrite:false}))
+ mesh.frustumCulled=false
+ function set(d,x,z,rx,rz,turn,alpha){
+  const cos=Math.cos(turn),sin=Math.sin(turn),RINGS=d?HOOFS:BODY
+  let k=d*SIZE
+  for(let r=0;r<RINGS.length;r++){
+   const [radius,weight]=RINGS[r],n=r?SEG:1
+   for(let i=0;i<n;i++,k++){
+    const a=i/SEG*Math.PI*2,lx=Math.cos(a)*radius*rx,lz=Math.sin(a)*radius*rz
+    pos[k*3]=x+cos*lx+sin*lz;pos[k*3+1]=.021+d*.001;pos[k*3+2]=z-sin*lx+cos*lz
+    col[k*4+3]=alpha*weight}}
+ }
+ const update=()=>{g.attributes.position.needsUpdate=true;g.attributes.color.needsUpdate=true}
+ return {mesh,set,update}
 }
 
 // --- pulchna gwiazdka: zaokrąglony obrys i wypukły przekrój po obu stronach

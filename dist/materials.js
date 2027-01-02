@@ -47,6 +47,24 @@ const MATERIALS={
  other:{roughness:.82,metalness:0},
 }
 
+// Zacienienie zakamarków (ambient occlusion) i miękkie cienie kontaktowe. Siły od 0 (brak) do 1.
+// Nic nie czernieje: pełny cień to tylko przemnożenie przez tint, chłodny fiolet.
+const SHADE={
+ tint:[.4,.36,.6],
+ // bryły świata, policzone raz przy budowie: baked zakamarki, contact pas przy ziemi,
+ // direct: jaka część zacienienia działa też na światło słońca (reszta tylko na rozproszone)
+ world:{baked:.95,contact:.65,direct:.7},
+ leaves:.65, // liście w głębi koron i krzewów
+ // cienie na łące pod przedmiotami (tylko high); 0.5 to mniej więcej jedna piąta jasności mniej
+ ground:{tree:.65,trunk:.55,grove:.5,bush:.7,rock:.75,boulder:.8,flowers:.55,tuft:.45,mushrooms:.6,
+  pebbles:.45,cottage:.78,fence:.45,crystals:.55,cliff:.75,bridge:.7,gate:.6,castle:.7},
+ water:.42, // woda pod mostem
+ // jednorożec: joints łączenie nóg z tułowiem, belly spód tułowia i szyi, neck sierść pod grzywą, hair nasady włosów,
+ // body cień pod tułowiem, hoof cień pod stojącym kopytem
+ unicorn:{joints:1,belly:.5,neck:.85,hair:.5,body:.33,hoof:.52},
+}
+const shadeTint=`vec3(${SHADE.tint.join(',')})`
+
 // Otoczenie do odbić liczone w shaderze (bez tekstur): niebo, ciemniejszy pas drzew, ziemia,
 // słońce z tego samego kierunku co światło w grze i jasna plama z przodu. Barwy liniowe.
 const SURROUNDINGS=`

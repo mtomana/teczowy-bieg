@@ -35,6 +35,9 @@ Rozwijasz wyłącznie wersję 3D TPP. Właściciel chce poprawić grafikę i wra
 | --- | --- |
 | dist/index.html | HTML, CSS, HUD, ikony SVG, menu, przyciski dotykowe, podpis autora modelu. Ładuje skrypty klasyczne w kolejności three.min.js, lite.js, horse-data.js, materials.js, unicorn.js, paint.js, animation.js, world.js, game.js. |
 | dist/materials.js, MATERIALS, SURROUNDINGS, shiny | Jedna tabela szorstkości, metaliczności, odbić i wilgoci dla świata, jednorożca, gwiazdek, ziemi i wody. Otoczenie do odbić (niebo, drzewa, ziemia, słońce) liczone w shaderze, bez tekstur i bez scene.environment. |
+| dist/materials.js, SHADE | Siły i barwa wszystkich cieni zakamarków (ambient occlusion): bryły świata, liście, ślady na łące, woda pod mostem, sierść, włosie i cienie pod koniem. Tu się stroi. |
+| dist/unicorn.js, occluder, coatShade, contactShadows | occluder: wypalanie zakamarków (siatka kostek i krótkie promienie), używane dla świata i sierści. coatShade: fałdy przy nogach, spód tułowia i pas pod grzywą wpisane w barwę sierści (porusza się ze skórą). contactShadows: jedna siatka z 5 miękkimi krążkami (tułów i cztery kopyta), pozycje z rig.feet (animation.js). |
+| dist/world.js, bakeShade, BAKE, shadeMapper, FOOTPRINTS | bakeShade: atrybut shade (zakamarki i wysokość cienia u podstawy) i ciemniejsze liście w głębi koron. shadeMapper: mapa cieni na łące (0,25 m na teksel, tylko high) z elips pod obiektami; próbkuje ją shader earth, a ślady na ziemi biorą z niej barwę. |
 | assets/bay-horse-CC-BY-4.0.glb, tools/build-horse.js | Źródłowy model i konwerter (Node, meshoptimizer): redukcja trójkątów (dwa poziomy), barwy i cieniowanie, klipy ruchu, prowadnice grzywy, grzywki i rogu. Wynik: dist/horse-data.js, nie edytować ręcznie. |
 | dist/unicorn.js, horseRig, unicornModel | Szkielet z horse-data.js plus kości oddechu, dłuższego ogona, 6 pasm grzywy po 3 kości i powiek. Sześć SkinnedMesh na jednym Skeleton: sierść, detale (kopyta, rzęsy, róg, powieki), oczy, błysk w oku, grzywa, ogon. |
 | dist/unicorn.js, strandTexture, ribbon, maneLocks, forelock, tailLocks | Włosie: wstążki z teksturą cienkich włosów generowaną w kodzie; słabszy telefon rysuje tylko pasma podstawowe (setDrawRange). |
@@ -84,6 +87,9 @@ Obserwacje z uruchomienia w Chromium 1 stycznia 2027, przed zmianami graficznymi
 - Koszt po etapie 4: trójkąty i wywołania bez zmian (high 295 tys. i 119, low 224 tys. i 99). Faktury świata około 9,1 MB na high (low 2,1 MB). Czas wczytania bez zmian; klatka high w programowym GPU około 3% droższa. Płynności na telefonie nie zmierzono.
 - W WebGL 1 koń nie rysuje się już od biblioteki Three.js r160 (textureSize w shaderze szkieletu), także przed etapem 4; świat się kompiluje.
 
+- Etap 5, zacienienie zakamarków: delikatne, barwne cienie pod drzewami, krzewami, skałami, domkami, mostami i zamkiem, w kwiatach, trawie i grzybach, na sierści przy nogach i pod grzywą; osobny cień pod każdym kopytem zastąpił twardy owal. Bez przebiegu postprocess. Low zostawia to, co nic nie kosztuje (atrybut shade, sierść, cienie konia, cień mostu na wodzie), bez mapy cieni łąki.
+- Koszt po etapie 5: wywołania bez zmian (high 119, low 99), trójkąty o około 250 więcej; mapa cieni łąki około 0,7 MB pamięci karty (tylko high). Budowa świata około 95 ms zamiast 47 ms (przy czterokrotnie spowolnionym procesorze około 400 zamiast 200 ms), DOMContentLoaded około 410 ms (1,55 s). Klatka w programowym GPU około 2% droższa. Płynności na telefonie nie zmierzono.
+
 ## Propozycja kolejności kroków
 
 Lista nie jest zatwierdzonym zleceniem. Każdy krok wymaga osobnego polecenia właściciela.
@@ -115,6 +121,7 @@ Lista nie jest zatwierdzonym zleceniem. Każdy krok wymaga osobnego polecenia w�
 - Faktury sprawdzaj w przeglądarce: test w Node ich nie rysuje i nie kompiluje shaderów. Po zmianie shaderów otwórz ?quality=high i ?quality=low i sprawdź konsolę.
 - Numer surf to faktura (0–8) plus 16 razy numer wykończenia z MATERIALS.world; bez dopłaty wykończenie ma numer faktury (`look('gold')` dodaje dopłatę). Czytaj fakturę jako surf % 16. Pierwszych dziewięciu pozycji tabeli nie przestawiaj.
 - Mokro liczy shader z własnej kopii zakrętów drogi (BENDS w world.js); po zmianie path() popraw je (test to sprawdza).
+- Cienie: nowy rodzaj bryły w kinds dostaje wpis w BAKE (zakamarki) i FOOTPRINTS (cień na łące). Atrybut shade wypełnia finish; insert i put go nie kopiują, bo zakamarki liczy się dla złożonej bryły. Barwy kart liści są przepisywane z c.base, więc nie zmieniaj c.color w miejscu. Po zmianie rozstawu mostów popraw wzór cienia na wodzie (underDeck; test to sprawdza). Po zmianie modelu lub animacji nóg sprawdź testem, że cienie trafiają pod kopyta.
 - Wiatr: atrybut sway to wychylenie w metrach (najwyżej 0,1); kora, deski, skały, słupki i mur muszą mieć 0, a rośliny 0 u podstawy. Zegary windTime i time zawijają się, więc częstotliwości w shaderach dobieraj tak jak w komentarzach, żeby nie było skoku.
 - Rzut mapy normalnych zależy od surf i osi instancji; DataTexture nie odwraca wierszy jak płótno, więc mapę nakładaną na barwę z canvas trzeba odwrócić (jak pathHeight). Obiekty przełączane między poziomami dodawaj przez tiers.
 - Tryb uproszczony rysuje konia z punktów przyczepionych do kości (horseShapes w lite.js). Po zmianie proporcji modelu popraw te punkty.

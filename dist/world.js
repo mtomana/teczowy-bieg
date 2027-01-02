@@ -79,6 +79,71 @@ const WETNESS=`float wetness(vec3 p){
 const MATTE=`#include <lights_physical_fragment>
 {float matte=1.-smoothstep(.9,.99,roughnessFactor);material.specularColor*=matte;material.specularF90*=matte;}`
 
+// --- miękkie cienie na ziemi: jedna mała mapa (bok drogi × trasa) zamiast dodatkowych siatek ---
+const SHADE_MAP={side:24,texel:.25}
+// ślady pod obiektami: [x, z, promień] w układzie bryły przy skali 1; klucz SHADE.ground daje siłę
+const FOOTPRINTS={
+ treeGreen:[[0,0,2.4,'tree'],[0,0,.9,'trunk']],treePink:[[0,0,2.4,'tree'],[0,0,.9,'trunk']],treeTall:[[0,0,1.9,'tree'],[0,0,.7,'trunk']],
+ grove:[[0,0,2.3,'grove'],[1.8,-3.6,2,'grove'],[-1.2,3.4,2.2,'grove']],
+ bush:[[0,0,1.15,'bush']],rock:[[.15,.07,.85,'rock']],boulder:[[0,.1,1.9,'boulder']],flowers:[[.05,0,.6,'flowers']],
+ tuft:[[0,0,.34,'tuft']],mushrooms:[[.05,.15,.8,'mushrooms']],crystals:[[0,.08,.8,'crystals']],
+ pebbles:[[0,0,.28,'pebbles'],[.16,.5,.18,'pebbles'],[-.12,.88,.15,'pebbles'],[.08,1.5,.2,'pebbles']],
+ cottageRed:[[0,0,2.6,'cottage']],cottagePurple:[[0,0,2.6,'cottage']],cliff:[[-.4,0,3.4,'cliff']],
+ fence:[[0,0,.3,'fence'],[0,-.5,.34,'fence'],[0,-1,.34,'fence'],[0,-1.5,.34,'fence']],
+}
+// jak ciemno przy danym promieniu śladu (0 w środku, 1 na brzegu): pełny środek i długi, miękki brzeg
+const falloff=q=>1-ease(.38,1,q)
+function shadeMapper(){
+ const {side,texel}=SHADE_MAP,w=Math.round(2*side/texel),h=Math.round((WORLD_TO-WORLD_FROM)/texel),data=new Uint8Array(w*h)
+ // prostokąt w teksach (bez ramki, żeby poza mapą było jasno); q(off,d) to odległość od środka śladu
+ function fill(off,d,rx,rd,strength,q){
+  const i0=Math.max(1,Math.floor((off-rx+side)/texel)),i1=Math.min(w-2,Math.ceil((off+rx+side)/texel))
+  const j0=Math.max(1,Math.floor((d-rd-WORLD_FROM)/texel)),j1=Math.min(h-2,Math.ceil((d+rd-WORLD_FROM)/texel))
+  for(let j=j0;j<=j1;j++)for(let i=i0;i<=i1;i++){
+   const s=strength*falloff(q((i+.5)*texel-side-off,(j+.5)*texel+WORLD_FROM-d))
+   if(s>0){const k=j*w+i;data[k]=Math.round(255-(255-data[k])*(1-s))}} // cienie się nakładają, nie sumują
+ }
+ const disc=(off,d,r,strength)=>fill(off,d,r,r,strength,(x,y)=>Math.hypot(x,y)/r)
+ // prostokąt o miękkich brzegach (mosty)
+ const slab=(off,d,rx,rd,strength)=>fill(off,d,rx,rd,strength,(x,y)=>Math.max(1-(rx-Math.abs(x))/.9,1-(rd-Math.abs(y))/1.3,0))
+ const at=(off,d)=>{
+  const i=Math.floor((off+side)/texel),j=Math.floor((d-WORLD_FROM)/texel)
+  return i<0||j<0||i>=w||j>=h?0:data[j*w+i]/255}
+ // smooth: WebGL 2 (jeden kanał z mipmapami); na WebGL 1 zwykłe RGBA bez mipmap
+ function texture(smooth){
+  let pixels=data
+  if(!smooth){pixels=new Uint8Array(w*h*4);for(let k=0;k<data.length;k++)pixels[k*4]=data[k]}
+  const t=new T.DataTexture(pixels,w,h,smooth?T.RedFormat:T.RGBAFormat)
+  t.magFilter=T.LinearFilter;t.minFilter=smooth?T.LinearMipmapLinearFilter:T.LinearFilter;t.generateMipmaps=smooth;t.unpackAlignment=1;t.needsUpdate=true
+  return t
+ }
+ return {disc,slab,at,texture}
+}
+// barwa przygaszona cieniem o sile v (dla śladów malowanych na ziemi, które nie próbkują mapy)
+const shaded=(colour,v)=>['r','g','b'].map((key,i)=>colour[key]*(1-v*(1-SHADE.tint[i])))
+
+// --- zacienienie zakamarków wpisane w wierzchołki brył (raz, przy budowie świata) ---
+// reach: jak daleko szukać zasłon; contact: do jakiej wysokości cień u podstawy; under: dodatek od spodu
+function bakeShade(g,{reach,contact=0,under=0,floor=0}){
+ const pos=g.attributes.position.array,norm=g.attributes.normal.array,shade=g.attributes.shade.array,cards=g.userData.cards??[]
+ const near=occluder(pos,g.index.array,reach,floor)
+ for(const c of cards)near.mark(c.point.x,c.point.y,c.point.z)
+ const height=Math.round(Math.min(1,contact/4)*255)
+ for(let i=0,k=0;k<pos.length;i++,k+=3){
+  const ao=Math.max(near.at(pos[k],pos[k+1],pos[k+2],norm[k],norm[k+1],norm[k+2]),under*Math.max(0,-norm[k+1]))
+  shade[i*2]=Math.round(ao*255);shade[i*2+1]=height}
+ for(const c of cards){ // liście schowane w głębi korony ciemniejsze
+  const v=SHADE.leaves*near.at(c.point.x,c.point.y,c.point.z,c.out.x,c.out.y,c.out.z)
+  c.base??=c.color;c.color=c.base.clone();[c.color.r,c.color.g,c.color.b]=shaded(c.base,v)}
+}
+const BAKE={
+ treeGreen:{reach:1,contact:.55},treePink:{reach:1,contact:.55},treeTall:{reach:1,contact:.55},grove:{reach:1,contact:.55},
+ bush:{reach:.45,contact:.35},rock:{reach:.4,contact:.2},boulder:{reach:.7,contact:.35},flowers:{reach:.15,contact:.22},
+ tuft:{reach:.15,contact:.22},mushrooms:{reach:.3,contact:.3,under:.45},fence:{reach:.3,contact:.25},crystals:{reach:.35,contact:.3},
+ pebbles:{reach:.15,contact:.08},cottageRed:{reach:1,contact:.55,under:.3},cottagePurple:{reach:1,contact:.55,under:.3},
+ bridge:{reach:.6,under:.55,floor:-.3},cliff:{reach:1.4,contact:.8},island:{reach:1.2,under:.25,floor:-9},
+}
+
 // --- faktury na materiałach ---
 // Bryły mają atrybut surf, który mówi, który kanał faktury szczegółów nałożyć i w którą stronę
 // biegną słoje: 0 tynk (delikatnie), 1 kora, 2 deska wzdłuż z, 3 kamień, 4 listowie,
@@ -105,6 +170,8 @@ spot=instanceMatrix*spot;
 #endif
 if(vFinish.w>0.)vFinish.w*=wetness((modelMatrix*spot).xyz);}`
   let f='varying float vSurf;varying vec4 vFinish;varying vec3 vPaint;varying vec3 vPaintN;\n'
+  // zacienienie: shade.x z wypalenia zakamarków, shade.y to wysokość (co 4 m), do której sięga cień u podstawy
+  v+='attribute vec2 shade;varying vec2 vShade;\n';f+='varying vec2 vShade;\n';begin+='\nvShade=shade;'
   if(relief){
    v+='varying vec3 vAxisX;varying vec3 vAxisY;varying vec3 vAxisZ;\n'
    // osie bryły widziane z kamery: działają też dla obróconych instancji
@@ -152,7 +219,13 @@ if(vFinish.w>0.)vFinish.w*=wetness((modelMatrix*spot).xyz);}`
    // cienie chłodne, światła ciepłe: jak farby, nie jak brud
    diffuseColor.rgb*=mix(vec3(1.),mix(vec3(.5,.47,.68),vec3(1.5,1.4,1.17),d),amp);}
    diffuseColor.rgb*=mix(vec3(1.),vec3(.52,.57,.66),vFinish.w); // mokre ciemnieje
-   if(vFinish.z>1.2)paintSlope=vec3(0.); // kryształ ma gładkie ścianki`)
+   if(vFinish.z>1.2)paintSlope=vec3(0.); // kryształ ma gładkie ścianki
+   float ao=vShade.x*${SHADE.world.baked.toFixed(3)};
+   if(vShade.y>0.)ao+=${SHADE.world.contact.toFixed(3)}*(1.-smoothstep(0.,vShade.y*4.,vPaint.y));
+   vec3 aoDim=mix(vec3(1.),${shadeTint},clamp(ao,0.,1.));`)
+   // przygasa głównie światło rozproszone; słońce tylko częściowo, żeby bajka została jasna
+   .replace('#include <aomap_fragment>',`#include <aomap_fragment>
+   reflectedLight.indirectDiffuse*=aoDim;reflectedLight.directDiffuse*=mix(vec3(1.),aoDim,${SHADE.world.direct.toFixed(3)});`)
   if(pbr)shader.fragmentShader=shader.fragmentShader
    .replace('#include <common>','#include <common>\n'+SURROUNDINGS)
    .replace('#include <roughnessmap_fragment>','#include <roughnessmap_fragment>\nroughnessFactor=mix(vFinish.x,.16,vFinish.w);')
@@ -174,15 +247,16 @@ if(vFinish.w>0.)vFinish.w*=wetness((modelMatrix*spot).xyz);}`
 }
 // ziemia: trawa i ścieżka w jednym materiale, z poszarpaną, wydeptaną krawędzią.
 // relief: mapa normalnych ścieżki (kamyki, koleiny); wind: przez łąkę przechodzą delikatne podmuchy.
-function earth(material,textures,{low=false,relief=false,wind=null}={}){
+function earth(material,textures,{low=false,relief=false,wind=null,shade=null}={}){
  material.onBeforeCompile=shader=>{
+  if(shade)shader.uniforms.shadeMap={value:shade}
   shader.uniforms.grassMap={value:textures.grass};shader.uniforms.pathMap={value:textures.path}
   if(relief)shader.uniforms.pathNormal={value:textures.relief.path}
   if(wind)shader.uniforms.windTime=wind
   shader.vertexShader='attribute vec3 ground;varying vec3 vGround;varying vec2 vSpot;\n'+
    shader.vertexShader.replace('#include <begin_vertex>','#include <begin_vertex>\nvGround=ground;vSpot=position.xz;')
   shader.fragmentShader='uniform sampler2D grassMap;uniform sampler2D pathMap;varying vec3 vGround;varying vec2 vSpot;\n'+
-   (relief?'uniform sampler2D pathNormal;\n'+SLOPE:'')+(wind?'uniform float windTime;\n':'')+
+   (relief?'uniform sampler2D pathNormal;\n'+SLOPE:'')+(wind?'uniform float windTime;\n':'')+(shade?'uniform sampler2D shadeMap;\n':'')+
    shader.fragmentShader.replace('#include <color_fragment>',`#include <color_fragment>
    float dirt=0.;vec2 dirtUv=vec2(vGround.x/8.8+.5,vGround.y/8.8);
    {vec3 blade=texture2D(grassMap,vSpot*.23).rgb;
@@ -196,12 +270,15 @@ function earth(material,textures,{low=false,relief=false,wind=null}={}){
    meadow*=1.-.17*smoothstep(5.4,4.2,ragged)*grassy;
    ${wind?'meadow*=1.+.07*grassy*(blade.r-.35)*2.*sin(windTime*1.45+vSpot.x*.55+vSpot.y*.35+far.g*5.);':''}
    float rim=edge*(1.-edge)*4.;dirt=edge;
-   diffuseColor.rgb=mix(meadow,soil*vec3(.95,.91,.88),edge)*(1.-.22*rim);}`)
+   diffuseColor.rgb=mix(meadow,soil*vec3(.95,.91,.88),edge)*(1.-.22*rim);}
+   ${shade?`// miękkie cienie pod drzewami, krzewami, skałami i mostami (mapa z buildWorld)
+   diffuseColor.rgb*=mix(vec3(1.),${shadeTint},texture2D(shadeMap,
+    vec2((vGround.x+${SHADE_MAP.side.toFixed(1)})/${(2*SHADE_MAP.side).toFixed(1)},(-vSpot.y-(${WORLD_FROM.toFixed(1)}))/${(WORLD_TO-WORLD_FROM).toFixed(1)})).r);`:''}`)
   if(relief)shader.fragmentShader=shader.fragmentShader.replace('#include <normal_fragment_maps>',
    tilt('(viewMatrix*vec4(slopeOf(texture2D(pathNormal,dirtUv).rg).x,0.,-slopeOf(texture2D(pathNormal,dirtUv).rg).y,0.)).xyz*dirt*1.7'))
   if(material.isMeshStandardMaterial)shader.fragmentShader=shader.fragmentShader.replace('#include <lights_physical_fragment>',MATTE)
  }
- material.customProgramCacheKey=()=>'earth'+[low,relief,!!wind].map(Number).join('')
+ material.customProgramCacheKey=()=>'earth'+[low,relief,!!wind,!!shade].map(Number).join('')
  return material
 }
 // karty listowia: instancje z własnym kafelkiem atlasu i normalną skierowaną na zewnątrz korony
@@ -254,7 +331,7 @@ function buildWorld(scene,textures=paintTextures(),relief=true){
  const plain=MATERIALS.world.plaster,look=name=>16*FINISH_NAMES.indexOf(name)
  const std=painted(new T.MeshStandardMaterial({...solid,roughness:plain.roughness,metalness:plain.metalness}),textures,{relief,wind:windTime})
  const cheap=painted(new T.MeshLambertMaterial(solid),textures,{low:true})
- const soil=earth(new T.MeshStandardMaterial({...solid,...MATERIALS.ground}),textures,{relief,wind:windTime})
+ const soil=new T.MeshStandardMaterial({...solid,...MATERIALS.ground})
  const soilCheap=earth(new T.MeshLambertMaterial(solid),textures,{low:true})
  const leafMat=foliage(textures,{wind:windTime}),leafCheap=foliage(textures)
  const decalMat=new T.MeshLambertMaterial({map:textures.decals,vertexColors:true,transparent:true,depthWrite:false,alphaTest:.04,
@@ -332,6 +409,7 @@ function buildWorld(scene,textures=paintTextures(),relief=true){
  const finish=b=>{const g=geometry(b.pos,b.norm,b.col,b.idx);fill(b,b.pos.length/3)
   g.setAttribute('surf',new T.Float32BufferAttribute(b.surf,1))
   fillSway(b,b.pos.length/3);g.setAttribute('sway',new T.Float32BufferAttribute(b.sway,1))
+  g.setAttribute('shade',new T.BufferAttribute(new Uint8Array(b.pos.length/3*2),2,true))
   if(b.tower){while(b.tower.length<b.pos.length)b.tower.push(0);g.setAttribute('tower',new T.Float32BufferAttribute(b.tower,3))}
   return g}
  const make=fn=>{const b=bag();b.cards=[];fn(b);const g=finish(b);g.userData.cards=b.cards;return g}
@@ -519,6 +597,8 @@ function buildWorld(scene,textures=paintTextures(),relief=true){
  // odległe, łagodne pagórki; kolor nadaje instancja
  kinds.knoll=make(b=>lumpy(b,[0,0,0],[1,.72,1],u=>mix(C(0xc4d4e0),C(0xffffff),u.y*.6+.5),{detail:2,rough:.16,freq:2.2,surf:6,floor:-.5}))
 
+ for(const [kind,options] of Object.entries(BAKE))bakeShade(kinds[kind],options)
+
  // --- rozmieszczenie ---
  const count=Math.ceil((WORLD_TO-WORLD_FROM)/CHUNK),chunks=[]
  for(let i=0;i<count;i++){
@@ -615,6 +695,24 @@ function buildWorld(scene,textures=paintTextures(),relief=true){
   falls.push([off+(off>0?-2.3:2.3),d+.5,y-5.35,off>0?-1:1,.55])
  }
 
+ // --- cienie na ziemi pod wszystkim, co stoi ---
+ const ground=shadeMapper(),spot=V()
+ for(const chunk of chunks)for(const [kind,list] of chunk.lists)for(const {m} of list){
+  if(kind==='bridge'){const d=-m.elements[14];ground.slab(m.elements[12]-path(d),d,SPAN+.4,1.8,SHADE.ground.bridge);continue}
+  const scale=Math.hypot(m.elements[0],m.elements[1],m.elements[2])
+  for(const [x,z,r,type] of FOOTPRINTS[kind]??[]){
+   spot.set(x,0,z).applyMatrix4(m);const d=-spot.z
+   ground.disc(spot.x-path(d),d,r*scale,SHADE.ground[type])}
+ }
+ // brama i zamek stoją poza instancjami
+ for(const s of [-1,1])ground.disc(s*4.55,FINISH,.7,SHADE.ground.gate)
+ {const castleAt=(x,z,r)=>{const d=CASTLE_D-z;ground.disc(path(CASTLE_D-6)+x-path(d),d,r,SHADE.ground.castle)}
+  for(const s of [-1,1]){castleAt(s*10.2,0,2.7);castleAt(s*3.4,.3,2.2);castleAt(s*4.6,-3.6,2);castleAt(s*13,.5,3)
+   for(let x=1;x<9;x+=1.6)castleAt(s*x,0,1.6)}
+  castleAt(0,-4.6,4)}
+ const soilShade=ground.texture(relief)
+ earth(soil,textures,{relief,wind:windTime,shade:soilShade})
+
  // --- woda: rzeka i wodospady ---
  function water(fragment,soft,uniforms={}){
   const m=new T.ShaderMaterial({fog:true,transparent:!!soft,side:T.DoubleSide,depthWrite:!soft,
@@ -641,6 +739,8 @@ function buildWorld(scene,textures=paintTextures(),relief=true){
  }
  const linear=hex=>{const c=C(hex);return `vec3(${c.r.toFixed(4)},${c.g.toFixed(4)},${c.b.toFixed(4)})`}
  const waveMap={value:textures.relief.waves}
+ // cień pomostu na wodzie: mosty stoją co 56 m od 20. metra (d wzdłuż trasy)
+ const underDeck=d=>`c*=mix(vec3(1.),${shadeTint},${SHADE.water.toFixed(3)}*(1.-smoothstep(.7,2.,abs(mod(${d}-20.+28.,56.)-28.))));`
  // rzeka: trzy skale fal z jednej mapy nachyleń (drobne zmarszczki, nurt wzdłuż koryta, łagodna fala),
  // odbicie nieba zależne od kąta i słoneczne błyski, które z daleka gasną (bez migotania).
  // Przezroczystość jest udawana w shaderze: dno (piasek i otoczaki z paint.js) leży w głębi pod taflą,
@@ -669,6 +769,7 @@ function buildWorld(scene,textures=paintTextures(),relief=true){
   vec3 c=mix(body,sky,clamp((.03+fresnel*.72+(mirror.x*.5-lean.y*.35)*.28*near)*(.55+.45*smoothstep(.02,.24,bank)),0.,.55));
   float sun=max(dot(mirror,vec3(-.34,.52,-.78)),0.);
   c+=vec3(1.,.97,.9)*(pow(sun,${glint}.)*(1.-smoothstep(14.,40.,dist))*.6+pow(sun,12.)*.09);
+  ${underDeck('vUv.y')}
   float foam=smoothstep(.06,.008,bank+flow.x*.03+small.y*.01);
   gl_FragColor=vec4(mix(c,vec3(.92,.97,1.),foam*.55),1.);`,false,{waveMap,bedMap:{value:textures.bed}})
  const fallMat=water(`vec2 slow=ripple(vec2(vUv.x*1.4,vUv.y*.8-time*.72)),fast=ripple(vec2(vUv.x*3.1+.37,vUv.y*2.1-time*1.7));
@@ -681,6 +782,7 @@ function buildWorld(scene,textures=paintTextures(),relief=true){
  // słabszy telefon: kilka sinusów bez faktur
  const riverCheap=water(`float w=sin(vW.z*1.7+time*2.4+sin(vW.x*2.1+time))*sin(vW.x*1.9-vW.z*.6+time*1.3);
   vec3 c=mix(${linear(0x2fb4e8)},${linear(0x72dcf2)},sin(vUv.x*3.1416)*.7+w*.3);
+  ${underDeck('(-vW.z)')}
   float foam=smoothstep(.11,.03,min(vUv.x,1.-vUv.x)+.025*sin(vW.z*3.+time*2.));
   gl_FragColor=vec4(mix(c,vec3(1.),foam*.8),1.);`)
  const fallCheap=water(`float s=sin(vUv.x*23.+sin(vUv.x*9.)*2.)*.5+.5;
@@ -746,7 +848,7 @@ function buildWorld(scene,textures=paintTextures(),relief=true){
   const x=path(d)+off,h=yaw(d)+turn,right=[Math.cos(h),Math.sin(h)],ahead=[Math.sin(h),-Math.cos(h)],at=b.pos.length/3,c=C(tint)
   for(const [sx,sy] of [[-1,-1],[1,-1],[1,1],[-1,1]]){
    const px=x+(right[0]*sx+ahead[0]*sy)*size/2,pz=-d+(right[1]*sx+ahead[1]*sy)*size/2
-   b.pos.push(px,groundY(px-path(-pz),-pz)+.014,pz);b.norm.push(0,1,0);b.col.push(c.r,c.g,c.b,alpha)
+   b.pos.push(px,groundY(px-path(-pz),-pz)+.014,pz);b.norm.push(0,1,0);b.col.push(...shaded(c,ground.at(px-path(-pz),-pz)),alpha)
    b.uv.push(tx*.5+(sx+1)*.25,ty*.5+(1-sy)*.25)}
   b.idx.push(at,at+1,at+2,at,at+2,at+3)
  }
@@ -851,6 +953,7 @@ function buildWorld(scene,textures=paintTextures(),relief=true){
    const flag=new T.ConeGeometry(.2,.45,4);flag.rotateX(Math.PI)
    surfaced(b,look('cloth'),()=>put(b,flag,C([0xff5c9d,0xff9a3c,0xffd93d,0x5fd98a,0x45c3f7,0xa978f5][i%6]),matrix(-3.9+i*.65,4.82,0,1,1,.25)))}
  })
+ bakeShade(gate,{reach:.8,contact:.7,under:.3})
  const gateMesh=solidMesh(gate,root);gateMesh.position.set(path(FINISH),0,-FINISH);gateMesh.rotation.y=-yaw(FINISH);gateMesh.updateMatrix()
 
  // --- bajkowy zamek; własny materiał, bo ma być widoczny z daleka mimo mgły ---
@@ -895,6 +998,7 @@ function buildWorld(scene,textures=paintTextures(),relief=true){
    insert(b,kinds.treePink,null,matrix(s*8,0,3,.7));insert(b,kinds.flowers,null,matrix(s*3.5,0,2,1.8))
    for(const c of kinds.treePink.userData.cards)b.cards.push({...c,point:c.point.clone().multiplyScalar(.7).add(V(s*8,0,3)),size:c.size*.7,sway:c.sway*.7})}
  })
+ bakeShade(castleGeo,{reach:2.2,contact:1.8,under:.35})
  const haze={value:0}
  // dokłada do materiału mgiełkę zamku zamiast zwykłej mgły
  function hazed(material){
@@ -927,7 +1031,7 @@ function buildWorld(scene,textures=paintTextures(),relief=true){
 
  let level='high'
  return {
-  castle,chunks,
+  castle,chunks,shadeAt:ground.at,
   // obłoki u stóp tęczowych bram (spots: [x,y,z,szerokość,wysokość,odbicie])
   clouds(spots){root.add(billboards(spots,cloudMaterial(true)))},
   update(dist,dt,camera){
@@ -953,7 +1057,8 @@ function buildWorld(scene,textures=paintTextures(),relief=true){
     for(const m of c.fine)m.visible=!low
     for(const m of c.leaves)m.count=low?m.userData.half:m.userData.all}
    sky.visible=!low
-   if(low)shrink(textures)
+   // mapa cieni ziemi nie jest rysowana na low (wróci sama po powrocie na high)
+   if(low){shrink(textures);soilShade.dispose()}
   }
  }
 }

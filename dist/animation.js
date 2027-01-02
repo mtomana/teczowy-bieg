@@ -311,6 +311,8 @@ function ponyAnimator(rig){
    const leg=LEGS[i],j=BODY_N+i*4,slope=pose[j+3]
    // wysokość w układzie konia bez podskoku; droga leży tam na -air-hop, kopyto nie schodzi niżej
    const height=max(pose[j+1],need(leg,slope)-air-hop)
+   // dla cieni pod kopytami: gdzie jest podeszwa i jak wysoko nad drogą
+   rig.feet[i*3]=leg.x;rig.feet[i*3+1]=pose[j]-.04;rig.feet[i*3+2]=height-need(leg,slope)+air+hop
    // cofnięcie przechyłu tułowia, żeby kopyta w skręcie zostały na drodze
    const target=(height-rest.root.y-leg.x*sin(roll))/cos(roll)+rest.root.y
    if(leg.front)solveLeg(leg,chestY,chestZ,ps+chest,target,pose[j],pose[j+2],slope)

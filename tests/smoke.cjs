@@ -265,5 +265,50 @@ for(const mesh of chunkMeshes){
     for(let i=0;i<position.count;i++){
       point.fromBufferAttribute(position,i).applyMatrix4(base)
       if(point.y>.3&&point.y<3.4)assert(Math.abs(point.x-path(-point.z))>3.8,'przeszkoda na drodze przy d='+(-point.z).toFixed(1)+' y='+point.y.toFixed(2))}}}
+console.log('Cienie: zakamarki w wierzchołkach, mapa na łące, pod kopytami i na sierści')
+const strengths=[SHADE.ground,SHADE.unicorn,SHADE.world].flatMap(Object.values).concat(SHADE.leaves,SHADE.water)
+assert(strengths.every(v=>v>=0&&v<=1)&&SHADE.tint.every(v=>v>.2&&v<1),'cienie łagodne i barwne, nie czarne')
+const painted5=all.filter(m=>/painted[01]+$/.test(m.material.customProgramCacheKey?.()||''))
+assert(painted5.every(m=>m.geometry.attributes.shade),'każda bryła świata ma atrybut shade')
+assert(painted5.filter(m=>m.geometry.attributes.shade.array.some(v=>v>0)).length>20,'zakamarki wypalone')
+// most: spód pomostu ciemniejszy od wierzchu, a mosty stoją tam, gdzie shader wody rysuje ich cień
+const bridges=painted5.filter(m=>{if(!m.isInstancedMesh)return false;m.geometry.computeBoundingBox();const b=m.geometry.boundingBox
+  return b.min.x<-3.3&&b.max.x>3.3&&b.max.z<1.4})
+assert(bridges.length>0)
+{const {shade,normal}=bridges[0].geometry.attributes,sum=[0,0],n=[0,0]
+ for(let i=0;i<normal.count;i++){const y=normal.getY(i);if(Math.abs(y)<.7)continue;const side=y<0?0:1;sum[side]+=shade.array[i*2]/255;n[side]++}
+ assert(sum[0]/n[0]>sum[1]/n[1]+.2,'spód mostu ciemniejszy')}
+for(const mesh of bridges)for(let i=0;i<mesh.count;i++){mesh.getMatrixAt(i,matrix);const d=-matrix.elements[14]
+  assert(Math.abs(((d-20)%56+56+28)%56-28)<.01,'cień na wodzie zgubił most przy d='+d)
+  assert(world.shadeAt(-5,d)>.2,'brzeg pod mostem')}
+// drzewa rzucają miękki cień, a droga zostaje jasna
+let shadedTrees=0,trees=0
+for(const mesh of painted5){if(!mesh.isInstancedMesh)continue;mesh.geometry.computeBoundingBox();const top=mesh.geometry.boundingBox.max.y
+  if(top<4||top>7)continue
+  for(let i=0;i<mesh.count;i++){mesh.getMatrixAt(i,matrix);const d=-matrix.elements[14],off=matrix.elements[12]-path(d)
+   if(Math.abs(off)>20||d<-40||d>600||matrix.elements[13]>5)continue;trees++;if(world.shadeAt(off,d)>.3)shadedTrees++}}
+assert(trees>100&&shadedTrees>=trees*.95,'cień pod drzewami '+shadedTrees+'/'+trees)
+// przy krawędzi mogą leżeć drobne cienie kamyczków, ale nic większego
+{let shaded=0,samples=0
+ for(let d=-40;d<520;d+=.5)for(let off=-3.1;off<=3.1;off+=.31){samples++;const v=world.shadeAt(off,d);if(v>.02)shaded++
+  if(Math.abs(off)<1.8)assert(v<.02,'cień na środku drogi d='+d)}
+ assert(shaded<samples*.01,'cienie na drodze: '+shaded)}
+// kopyta: ciemny krążek pod stojącym, znika w skoku; krążek tułowia zostaje i pokazuje wysokość
+const discs=contact.mesh.geometry.attributes,DISC=discs.position.count/5
+const disc=i=>({x:discs.position.getX(i*DISC),z:discs.position.getZ(i*DISC),alpha:discs.color.getW(i*DISC),y:discs.position.getY(i*DISC)})
+mode='pause';begin();mode='home';begin();dist=100
+for(let i=0;i<30;i++)frameStep()
+let touches=0
+for(let i=0;i<100;i++)frameStep().forEach((f,k)=>{const d=disc(k+1)
+  assert(d.y>0&&d.y<.04)
+  if(f.low<.006){touches++;assert(Math.hypot(d.x-f.x,d.z-f.z)<.16,'cień obok kopyta: '+Math.hypot(d.x-f.x,d.z-f.z).toFixed(2));assert(d.alpha>SHADE.unicorn.hoof*.8,'cień pod stojącym kopytem')}
+  if(f.low>.5)assert(d.alpha===0,'uniesione kopyto bez cienia')})
+assert(touches>20)
+$('jump').onpointerdown({preventDefault:()=>{}})
+for(let i=0;i<36;i++)frameStep()
+assert(air>1.5&&[1,2,3,4].every(i=>disc(i).alpha===0)&&disc(0).alpha>.25,'w skoku zostaje tylko cień tułowia')
+// sierść: ciemniejsza przy nasadach nóg i pod grzywą, ale nie cała
+const fur=horse.coatShade,dark=fur.filter(v=>v>.3).length
+assert(dark>800&&dark<fur.length*.55&&fur.every(v=>v>=0&&v<=.86),'zacienienie sierści '+dark)
 console.log('PASS')
 `,env)
