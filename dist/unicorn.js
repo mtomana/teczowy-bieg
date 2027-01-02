@@ -152,9 +152,32 @@ function part(p){
 }
 
 // --- materiały: delikatna poświata na obrysie, żeby biała sierść miała bryłę ---
-function softLight(material,{rim=0,lift=0,flat=false,grain=1}={}){
+// pearl: siła perłowego połysku zależnego od kąta patrzenia; fur: faktura krótkiej sierści;
+// gloss: połysk biegnący w poprzek włosów (anizotropowy), liczony bez dodatkowych atrybutów
+function softLight(material,{rim=0,lift=0,flat=false,grain=1,pearl=0,fur=null,gloss=0}={}){
  material.onBeforeCompile=shader=>{
   let f=shader.fragmentShader
+  if(fur){shader.uniforms.furMap={value:fur}
+   f='uniform sampler2D furMap;\n'+f.replace('#include <alphamap_fragment>',`#include <alphamap_fragment>
+   #ifdef USE_MAP
+   diffuseColor.rgb*=.78+.44*texture2D(furMap,vMapUv*.9).r;
+   #endif`)}
+  if(pearl)f=f.replace('#include <opaque_fragment>',`{float facing=saturate(dot(normal,normalize(vViewPosition)));
+   vec3 hue=.5+.5*cos(6.2832*(vec3(0.,.33,.67)+facing*1.5+vViewPosition.x*.35+vViewPosition.y*.55));
+   outgoingLight*=mix(vec3(1.),.8+.42*hue,${pearl.toFixed(2)}*(1.-.55*facing));}
+   #include <opaque_fragment>`)
+  if(gloss)f=f.replace('#include <opaque_fragment>',`#ifdef USE_MAP
+   {vec3 dp1=dFdx(-vViewPosition),dp2=dFdy(-vViewPosition);vec2 du1=dFdx(vMapUv),du2=dFdy(vMapUv);
+   vec3 along=normalize(dp2*du1.x-dp1*du2.x+vec3(0.,1e-8,0.));
+   float strand=texture2D(map,vMapUv).g-.55;
+   // kierunek z pochodnych jest stały w trójkącie, więc rzutujemy go na gładką normalną
+   along=normalize(along-normal*dot(along,normal)+normal*strand*.9);
+   float th=dot(along,normalize(directionalLights[0].direction+normalize(vViewPosition)));
+   float sine=sqrt(max(0.,1.-th*th));
+   outgoingLight+=(pow(sine,30.)*vec3(.16)+pow(sine,8.)*diffuseColor.rgb*.24)*${gloss.toFixed(2)}*(.5+strand);
+   outgoingLight*=.9+strand*.35;}
+   #endif
+   #include <opaque_fragment>`)
   // włosie widać z obu stron: normalna zawsze „na zewnątrz”, bez odwracania dla tylnej ścianki
   if(flat)f=f.replace('#include <normal_fragment_begin>','#include <normal_fragment_begin>\nnormal=normalize(vNormal);')
   // faktura sierści przygaszona: w pełnej sile wygląda jak plamy, nie jak włos
@@ -165,7 +188,7 @@ function softLight(material,{rim=0,lift=0,flat=false,grain=1}={}){
    `{float edge=pow(1.0-saturate(dot(normal,normalize(vViewPosition))),3.0);
    outgoingLight+=vec3(0.62,0.66,1.0)*edge*${rim.toFixed(2)}+diffuseColor.rgb*${lift.toFixed(2)};}
    #include <opaque_fragment>`)}
- material.customProgramCacheKey=()=>'soft'+rim+','+lift+flat+grain
+ material.customProgramCacheKey=()=>'soft'+rim+','+lift+flat+grain+','+pearl+!!fur+gloss
  return material
 }
 function picture(uri,apply,colour){
@@ -190,13 +213,16 @@ function coat(rig){
    pairs.push([i,w-moved],[breath,moved])}
   weigh(b,pairs)}
  const g=skinned(b,{uv:p.uv})
- const material=softLight(new T.MeshStandardMaterial({vertexColors:true,roughness:.5,metalness:0,color:0xefedf0}),{rim:.38,lift:.06,grain:.55})
+ const material=softLight(new T.MeshStandardMaterial({vertexColors:true,roughness:.5,metalness:0,color:0xefedf0}),{rim:.38,lift:.06,grain:.55,pearl:.62,fur:furTexture()})
  material.normalScale.set(.3,.3)
  picture(HORSE_DATA.textures.coat,map=>{material.map=map;material.needsUpdate=true},true)
- picture(HORSE_DATA.textures.coatNormal,map=>{material.normalMap=map;material.needsUpdate=true},false)
+ // mapa nierówności doczytuje się później; słabszy telefon rysuje sierść bez niej
+ let normals=null,plain=false
+ const relief=()=>{const next=plain?null:normals;if(material.normalMap!==next){material.normalMap=next;material.needsUpdate=true}}
+ picture(HORSE_DATA.textures.coatNormal,map=>{normals=map;relief()},false)
  skinnedMesh(rig,g,material)
  const full=g.index,low=new T.Uint16BufferAttribute(p.lods[1],1),high=new T.Uint16BufferAttribute(p.lods[0],1)
- return quality=>g.setIndex(quality==='low'?low:high)
+ return quality=>{plain=quality==='low';g.setIndex(plain?low:high);relief()}
 }
 
 // --- róg: smukły, ze skrętnym rowkiem, wyrastający z czoła ---
@@ -252,44 +278,62 @@ function eyes(rig){
  skinnedMesh(rig,skinned(shine),new T.MeshBasicMaterial({vertexColors:true}))
 }
 
+// faktura sierści: tysiące krótkich, jaśniejszych i ciemniejszych włosków (kafel bez szwów)
+function furTexture(){
+ const S=128,rand=dice(5501),value=new Float32Array(S*S).fill(.5)
+ for(let n=0;n<1500;n++){
+  const x=rand()*S,y=rand()*S,len=4+rand()*9,lean=(rand()-.5)*.55,shade=rand()<.5?.12+rand()*.2:.68+rand()*.3
+  for(let j=0;j<len;j++){
+   const k=((y+j|0)%S)*S+((x+lean*j+S|0)%S)
+   value[k]+=(shade-value[k])*.75*Math.sin(Math.PI*(j+.5)/len)}}
+ const data=new Uint8Array(S*S*4);for(let i=0;i<S*S;i++)data.fill(Math.round(value[i]*255),i*4,i*4+4)
+ const texture=new T.DataTexture(data,S,S)
+ texture.wrapS=texture.wrapT=T.RepeatWrapping;texture.magFilter=T.LinearFilter;texture.minFilter=T.LinearMipmapLinearFilter
+ texture.generateMipmaps=true;texture.anisotropy=4;texture.needsUpdate=true
+ return texture
+}
+
 // --- włosie: wstążki z teksturą cienkich włosów ---
 const RAINBOW=[0xff6fae,0xff9d5c,0xffd75e,0x6fdc9a,0x55bdf5,0xa784f2]
 // własne losowanie grzywy i ogona: zawsze ten sam układ, bez rnd()
 function dice(seed){return ()=>(seed=seed*16807%2147483647)/2147483647}
 // tekstura pasma: kilkadziesiąt włosów o różnej grubości, jasności i długości
 function strandTexture(){
- const W=128,H=256,rand=dice(9241),alpha=new Float32Array(W*H),light=new Float32Array(W*H).fill(.9)
- for(let n=0;n<74;n++){
-  const x=6+rand()*(W-12),width=.7+rand()*1.7,end=.62+rand()*.38,shade=.72+rand()*.28,wave=rand()*6.3,bend=(rand()-.5)*7
+ const W=128,H=256,rand=dice(9241),alpha=new Float32Array(W*H),light=new Float32Array(W*H).fill(.82)
+ const tint=new Float32Array(W*H) // perłowe odchyłki barwy pojedynczych włosów: cieplej albo chłodniej
+ for(let n=0;n<104;n++){
+  const x=6+rand()*(W-12),width=.55+rand()*1.25,end=.62+rand()*.38,shade=.5+rand()*.5,wave=rand()*6.3,bend=(rand()-.5)*7,warm=rand()*2-1
   for(let y=0;y<H*end;y++){
    const v=y/H,cx=x+Math.sin(v*5+wave)*1.6+bend*v*v,w=width*(1-Math.pow(v/end,3)*.75)
    for(let i=Math.floor(cx-w-1);i<=cx+w+1;i++){
     if(i<0||i>=W)continue
     const a=clamp01(w+.5-Math.abs(i-cx)),k=y*W+i
-    if(a>alpha[k]*.9)light[k]=shade+(1-shade)*Math.max(0,1-Math.abs(i-cx)/w)*.6
+    if(a>alpha[k]*.9){light[k]=shade+(1-shade)*Math.max(0,1-Math.abs(i-cx)/w)*.6;tint[k]=warm}
     alpha[k]=Math.max(alpha[k],a)}}}
  // u nasady pasmo jest pełne, dalej rozdziela się na włosy
  for(let y=0;y<H;y++){
   const v=y/H,solid=ease(.34,.03,v)
   for(let x=0;x<W;x++){
    const k=y*W+x,side=Math.min(x,W-1-x)/(W*.16)
+   // także pełna nasada ma prążki pojedynczych włosów
+   if(solid>0&&alpha[k]<.4){light[k]=.66+.34*Math.abs(Math.sin(x*1.9+Math.sin(x*.7+v*6)*1.4));tint[k]=Math.sin(x*.61)}
    alpha[k]=Math.max(alpha[k],solid*clamp01(side))}}
  // mipmapy ręcznie: z daleka włosie nie może znikać, więc pilnujemy pokrycia
  const covered=a=>a.reduce((s,v)=>s+(v>.4),0)/a.length,target=covered(alpha),mipmaps=[]
- let w=W,h=H,a=alpha,l=light
+ let w=W,h=H,a=alpha,l=light,c=tint
  for(;;){
   let lo=.2,hi=6
   if(mipmaps.length)for(let i=0;i<9;i++){const m=(lo+hi)/2;if(a.reduce((s,v)=>s+(v*m>.4),0)/a.length<target)lo=m;else hi=m}
   const k=mipmaps.length?(lo+hi)/2:1,rgba=new Uint8Array(w*h*4)
-  for(let i=0;i<w*h;i++){rgba[i*4]=rgba[i*4+1]=rgba[i*4+2]=Math.round(l[i]*255);rgba[i*4+3]=Math.round(clamp01(a[i]*k)*255)}
+  for(let i=0;i<w*h;i++){for(let n=0;n<3;n++)rgba[i*4+n]=Math.round(clamp01(l[i]*(1+(n-1)*-.09*c[i]))*255);rgba[i*4+3]=Math.round(clamp01(a[i]*k)*255)}
   mipmaps.push({data:rgba,width:w,height:h})
   if(w===1&&h===1)break
-  const nw=Math.max(1,w>>1),nh=Math.max(1,h>>1),na=new Float32Array(nw*nh),nl=new Float32Array(nw*nh)
+  const nw=Math.max(1,w>>1),nh=Math.max(1,h>>1),na=new Float32Array(nw*nh),nl=new Float32Array(nw*nh),nc=new Float32Array(nw*nh)
   for(let y=0;y<nh;y++)for(let x=0;x<nw;x++){
-   let sa=0,sl=0
-   for(const dy of [0,1])for(const dx of [0,1]){const j=Math.min(h-1,y*2+dy)*w+Math.min(w-1,x*2+dx);sa+=a[j];sl+=l[j]}
-   na[y*nw+x]=sa/4;nl[y*nw+x]=sl/4}
-  w=nw;h=nh;a=na;l=nl}
+   let sa=0,sl=0,sc=0
+   for(const dy of [0,1])for(const dx of [0,1]){const j=Math.min(h-1,y*2+dy)*w+Math.min(w-1,x*2+dx);sa+=a[j];sl+=l[j];sc+=c[j]}
+   na[y*nw+x]=sa/4;nl[y*nw+x]=sl/4;nc[y*nw+x]=sc/4}
+  w=nw;h=nh;a=na;l=nl;c=nc}
  const texture=new T.DataTexture(mipmaps[0].data,W,H)
  texture.mipmaps=mipmaps;texture.generateMipmaps=false
  texture.magFilter=T.LinearFilter;texture.minFilter=T.LinearMipmapLinearFilter
@@ -316,7 +360,7 @@ function rainbow(x){
  return C(RAINBOW[i]).lerp(C(RAINBOW[(i+1)%n]),ease(.15,.85,u-i))
 }
 // barwa pasma: u nasady prawie perłowa, dalej nasycona
-const hairColour=(hue,jitter)=>t=>rainbow(hue+t*.9).lerp(C(0xfff4fb),.5*ease(.4,0,t)).multiplyScalar(jitter)
+const hairColour=(hue,jitter)=>t=>rainbow(hue+t*2.4).lerp(C(0xfff4fb),.5*ease(.4,0,t)).multiplyScalar(jitter)
 
 function maneLocks(b,rig){
  const crest=crestLine(),rand=dice(3571),last=HORSE_DATA.crest.length-1
@@ -336,21 +380,21 @@ function maneLocks(b,rig){
   const end=out(c.left[3]),sweep=.16+.16*rand(),curl=(rand()-.35)*.09,fan=.3+rand()*.9
   const points=[c.top.clone().add(V(.015,-.012,0)),c.top.clone().add(V(-.02-off*.5,.035+off*.5,.02)),out(c.left[0]),out(c.left[1]).add(V(-.015*fan,0,0)),out(c.left[2]).add(V(-.01-.045*fan,0,sweep*.25)),
    end.clone().add(V(-.035-curl-.08*fan,-length*.3,sweep*.65)),end.clone().add(V(-.01+curl-.11*fan,-length*.62,sweep*1.15)),end.clone().add(V(-.06-curl-.13*fan,-length*.78,sweep*1.75))]
-  ribbon(b,points,{width:.085+rand()*.05,seg:9,outward:outward(-1),colour:hairColour(s*.3+rand()*1.2,.9+rand()*.14),bind:bind(s,1)})
+  ribbon(b,points,{width:.085+rand()*.05,seg:9,outward:outward(-1),colour:hairColour(s*.4+rand()*.45,.9+rand()*.16),bind:bind(s,1)})
  }
  function fringe(i){
   // krótsze pasma po prawej stronie, żeby grzywa miała objętość także z drugiej strony
   const s=(i+rand()*.8)/18*last*.97,c=crest(s),off=.016+rand()*.018
   const out=q=>q.clone().add(V(off,off*.2,0)),sweep=.1+.1*rand()
   ribbon(b,[c.top.clone().add(V(-.015,-.012,0)),c.top.clone().add(V(.025,.04,.02)),out(c.right[0]),out(c.right[1]),out(c.right[2]).add(V(.01,0,sweep*.5)),out(c.right[3]).add(V(.035,-.02,sweep))],
-   {width:.09+rand()*.04,seg:7,outward:outward(1),colour:hairColour(s*.36+1+rand()*.6,.88+rand()*.12),bind:bind(s,.25)})
+   {width:.09+rand()*.04,seg:7,outward:outward(1),colour:hairColour(s*.4+.9+rand()*.4,.88+rand()*.14),bind:bind(s,.25)})
  }
  function ridge(i){
   // pasma kładące się wzdłuż grzebienia: widoczne z góry i z tyłu
   const s=(i+rand()*.9)/28*(last-1.5),lift=.02+rand()*.04,lean=.03-rand()*.12
   const at=(d,y,x)=>crest(s+d).top.clone().add(V(x,y,0))
   ribbon(b,[at(0,-.015,0),at(.5,lift,lean*.3),at(1.6,lift*1.1,lean),at(2.8,lift*.4,lean*1.6),at(3.8,-.03,lean*2.2)],
-   {width:.06+rand()*.045,seg:7,outward:()=>V(-.35,1,0).normalize(),colour:hairColour(s*.3+rand()*1.5,.92+rand()*.12),bind:bind(s+1.5,.5)})
+   {width:.06+rand()*.045,seg:7,outward:()=>V(-.35,1,0).normalize(),colour:hairColour(s*.4+rand()*.6,.92+rand()*.14),bind:bind(s+1.5,.5)})
  }
  // najpierw pasma podstawowe (tyle rysuje też słabszy telefon), potem zagęszczające
  for(let i=0;i<46;i+=2)lock(i,0)
@@ -407,16 +451,19 @@ function tailLocks(b,rig){
  return low
 }
 function hair(rig){
- const material=softLight(new T.MeshStandardMaterial({vertexColors:true,roughness:.42,metalness:.05,side:T.DoubleSide,alphaTest:.4}),{rim:.14,lift:.2,flat:true})
- material.alphaToCoverage=true;material.map=strandTexture()
+ const strands=strandTexture()
+ // słabszy telefon: włosie bez połysku liczonego dla każdego piksela
+ const [material,simple]=[1,0].map(gloss=>{
+  const m=softLight(new T.MeshStandardMaterial({vertexColors:true,roughness:.42,metalness:.05,side:T.DoubleSide,alphaTest:.4}),{rim:.14,lift:.2,flat:true,gloss})
+  m.alphaToCoverage=true;m.map=strands;return m})
  // grzywa z grzywką i ogon to jedna siatka; słabszy telefon rysuje tylko pasma podstawowe
  const make=()=>({pos:[],norm:[],col:[],uv:[],idx:[],si:[],sw:[]})
  const mane=make(),tail=make()
  forelock(mane,rig)
  const maneLow=maneLocks(mane,rig),tailLow=tailLocks(tail,rig)
  const meshes=[[mane,maneLow],[tail,tailLow]].map(([b,low])=>{
-  const g=skinned(b,{uv:b.uv});skinnedMesh(rig,g,material);return [g,low,b.idx.length]})
- return quality=>{for(const [g,low,all] of meshes)g.setDrawRange(0,quality==='low'?low:all)}
+  const g=skinned(b,{uv:b.uv});return [g,low,b.idx.length,skinnedMesh(rig,g,material)]})
+ return quality=>{for(const [g,low,all,mesh] of meshes){g.setDrawRange(0,quality==='low'?low:all);mesh.material=quality==='low'?simple:material}}
 }
 
 // Buduje konia w grupie pony. W trybie uproszczonym powstaje sam szkielet (rysuje go lite.js).

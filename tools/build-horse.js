@@ -284,6 +284,9 @@ for(const m of hoofRaw){
  for(let pass=0;pass<3;pass++)coat.col=coat.col.map((c,i)=>{
   const sum=c.map(v=>v*2);for(const j of near[i])coat.col[j].forEach((v,k)=>sum[k]+=v)
   return sum.map(v=>v/(2+near[i].size))})
+ // nieco pełniejszy tułów i zad, żeby od tyłu koń nie wyglądał chudo; szyja, nogi i kości bez zmian
+ const fuller=coat.pos.map(p=>1+.13*smooth(.82,1.12,p[1])*smooth(.4,0,p[2]))
+ coat.pos=coat.pos.map((p,i)=>[p[0]*fuller[i],p[1],p[2]]);coat.nrm=coat.nrm.map((n,i)=>norm([n[0]/fuller[i],n[1],n[2]]))
  const high=simplify(coat,COAT_HIGH,.02),low=simplify(coat,COAT_LOW,.05)
  const coatMesh=compact(coat,[high,low])
  // kopyta: każda część osobno, potem jedna siatka

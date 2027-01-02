@@ -7,12 +7,11 @@ scene.fog=new T.Fog(0xc3ebff,30,87)
 scene.add(new T.HemisphereLight(0xfffaff,0xffddb5,1.96))
 const light=new T.DirectionalLight(0xfff2d6,2.1);light.position.set(-6,10,5);scene.add(light)
 const group=(parent,x=0,y=0,z=0)=>{let g=new T.Group();parent.add(g);g.position.set(x,y,z);return g}
-const mats=new Map(),sphere=new T.SphereGeometry(1,14,10),bush=new T.SphereGeometry(1,9,7)
+const mats=new Map(),sphere=new T.SphereGeometry(1,14,10)
 function material(col){if(!mats.has(col))mats.set(col,new T.MeshStandardMaterial({color:col,roughness:.82}));return mats.get(col)}
 function obj(p,geo,col,x,y,z,w,h,d){
  const m=new T.Mesh(geo,col.isMaterial?col:material(col));m.position.set(x,y,z);m.scale.set(w,h,d);p.add(m);return m}
 function ball(p,col,...v){return obj(p,sphere,col,...v)}
-function tuft(p,col,...v){return obj(p,bush,col,...v)}
 function merge(g){
  g.updateMatrixWorld(true)
  const pos=[],norm=[],colors=[],indices=[],v=new T.Vector3(),n=new T.Matrix3()
@@ -40,14 +39,17 @@ const shadowMat=new T.MeshBasicMaterial({color:0x714029,transparent:true,opacity
 const shadow=ball(scene,shadowMat,0,.027,0,.5,.009,1.22)
 function path(d){return 2.85*sin(d*.057)+1.2*sin(d*.112)}
 function yaw(d){return Math.atan((path(d+1)-path(d-1))*.5)}
-const world=renderer.lite?null:buildWorld(scene)
+const world=renderer.lite?null:buildWorld(scene,paintTextures())
 const rainbowCols=[0xff6185,0xff9a32,0xffdb39,0x5cdb89,0x4fc4ff,0xa676ff]
 // przy mecie tęczę zastępuje brama, żeby nie zasłaniała zamku
-if(!renderer.lite)for(let z=29;z<FINISH-30;z+=78){
- let arch=group(scene)
- rainbowCols.forEach((col,i)=>obj(arch,new T.TorusGeometry(8.42-i*.4,.233,9,52,pi),col,path(z),0,-z,1,1,1))
- for(let s of [-1,1])for(let i=0;i<5;i++)tuft(arch,white,path(z)+s*(5.65+i*.83),i===2?1.26:.48,-z+.6,1.17,1.24,1.31)
- merge(arch)}
+if(!renderer.lite){
+ const puffs=[]
+ for(let z=29;z<FINISH-30;z+=78){
+  let arch=group(scene)
+  rainbowCols.forEach((col,i)=>obj(arch,new T.TorusGeometry(8.42-i*.4,.233,9,52,pi),col,path(z),0,-z,1,1,1))
+  merge(arch)
+  for(const s of [-1,1])puffs.push([path(z)+s*7.3,.95,-z+.7,6,2.9,s>0],[path(z)+s*6,.35,-z+1.1,3.6,1.7,s<0])}
+ world.clouds(puffs)}
 const starGeo=starGeometry()
 const gold=new T.MeshStandardMaterial({color:0xffc406,emissive:0xff8c00,emissiveIntensity:.39,metalness:.18,roughness:.36})
 const blue=new T.MeshStandardMaterial({color:0xff6288,emissive:0xff1746,emissiveIntensity:.34})
