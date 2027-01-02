@@ -310,5 +310,23 @@ assert(air>1.5&&[1,2,3,4].every(i=>disc(i).alpha===0)&&disc(0).alpha>.25,'w skok
 // sierść: ciemniejsza przy nasadach nóg i pod grzywą, ale nie cała
 const fur=horse.coatShade,dark=fur.filter(v=>v>.3).length
 assert(dark>800&&dark<fur.length*.55&&fur.every(v=>v>=0&&v<=.86),'zacienienie sierści '+dark)
+console.log('Niebo: nisko stojące słońce, jeden kierunek światła, panorama za światem i mgiełka w barwie horyzontu')
+// słońce: około 20 stopni nad horyzontem, trochę w lewo od trasy
+assert(Math.abs(Math.asin(SUN[1])*180/Math.PI-20)<.01&&Math.abs(Math.hypot(...SUN)-1)<1e-9,'wysokość słońca')
+const sunSide=Math.atan2(SUN[0],-SUN[2])*180/Math.PI
+assert(sunSide<-3&&sunSide>-30,'słońce trochę w lewo: '+sunSide)
+assert(light.isDirectionalLight&&light.position.clone().normalize().distanceTo(new T.Vector3(...SUN))<1e-6,'światło świeci ze słońca')
+assert(SURROUNDINGS.includes(glsl(SUN)),'odbicia widzą to samo słońce')
+assert.equal(scene.fog.color.getHex(),SKY.haze)
+// niebo: jeden trójkąt w tle, rysowany po świecie, bez zapisu głębi, z panoramą w obu poziomach jakości
+const skies=[];scene.traverse(o=>{if(o.isMesh&&o.material.isShaderMaterial&&o.material.uniforms.map&&!o.material.depthWrite&&o.renderOrder===1)skies.push(o)})
+assert.equal(skies.length,1)
+assert(skies[0].geometry.attributes.position.count===3&&!skies[0].frustumCulled)
+assert(skies[0].material.uniforms.map.value.isTexture)
+for(const q of ['low','high']){setQuality(q);assert(skies[0].visible)}
+// panorama sięga ponad górę kadru menu i mety, a pod horyzont na tyle, by nie było widać jej brzegu
+assert(SKY.pano.high>=36&&SKY.pano.low<0&&SKY.pano.side>=75)
+// mgiełka wszystkich materiałów: barwa liczona z kierunku (horyzont, góry, niebo), a z bliska tylko leciutka
+assert(T.ShaderChunk.fog_vertex.includes('hazeColour(')&&T.ShaderChunk.fog_pars_vertex.includes('vec3 hazeColour'))
 console.log('PASS')
 `,env)

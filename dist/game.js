@@ -3,9 +3,10 @@ const $=id=>document.getElementById(id),T=THREE,pi=Math.PI,{sin,cos,abs,min,max}
 let renderer
 try{renderer=new T.WebGLRenderer({canvas:$('world'),antialias:true,alpha:true,powerPreference:'high-performance'})}catch(err){console.warn('Tryb uproszczony');renderer=lite($('world'),T)}
 const scene=new T.Scene(),camera=new T.PerspectiveCamera(54,1,.08,170)
-scene.fog=new T.Fog(0xc3ebff,30,87)
-scene.add(new T.HemisphereLight(0xfffaff,0xffddb5,1.96))
-const light=new T.DirectionalLight(0xfff2d6,2.1);light.position.set(-6,10,5);scene.add(light)
+scene.fog=new T.Fog(SKY.haze,42,85) // barwę zależną od kierunku liczy shader (world.js)
+// niskie słońce świeci z przodu, więc widoczne boki oświetla niebo: jego kopuła jest pochylona ku kamerze
+const dome=new T.HemisphereLight(SKY.skylight,SKY.bounce,SKY.skyPower);dome.position.set(.15,.8,.6);scene.add(dome)
+const light=new T.DirectionalLight(SKY.sunlight,SKY.sunPower);light.position.set(...SUN);scene.add(light)
 const group=(parent,x=0,y=0,z=0)=>{let g=new T.Group();parent.add(g);g.position.set(x,y,z);return g}
 const mats=new Map(),sphere=new T.SphereGeometry(1,14,10)
 // wykończenia (szorstkość, metaliczność, odbicia) są w materials.js
@@ -97,7 +98,7 @@ var quality='high'
 let sampled=0,sampleTime=0,warmup=.6
 function setQuality(value){
  quality=value;world?.setQuality(value);horse.setQuality(value)
- scene.fog.near=value==='low'?26:30;scene.fog.far=value==='low'?68:87
+ scene.fog.near=value==='low'?35:42;scene.fog.far=value==='low'?66:85
  resize()
  console.info('Jakość',value)}
 // pomiar przez pierwsze sekundy biegu; obniżenie jest jednorazowe

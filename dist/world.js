@@ -4,7 +4,7 @@
 // (paintTextures) oraz z path i yaw z game.js.
 // Świat ma własne ziarno losowe, więc jest za każdym razem taki sam.
 
-const WORLD_FROM=-48,WORLD_TO=624,CHUNK=48,FOG=0xc3ebff
+const WORLD_FROM=-48,WORLD_TO=624,CHUNK=48
 const FINISH=500 // meta przy zamku, w metrach
 const RIVER_NEAR=-5.4,RIVER_FAR=-10.4,CASTLE_D=FINISH+48
 
@@ -16,6 +16,45 @@ function groundY(off,d){
  // zamek stoi w płaskiej kotlince
  const calm=1-ease(70,25,Math.abs(d-CASTLE_D))*ease(34,18,a)
  return (near*(3.8+2.4*Math.sin(d*.062+off*.06)+1.4*Math.sin(d*.127-off*.13))+far*(6+2*Math.sin(d*.031+off*.04)))*calm
+}
+
+// --- perspektywa powietrzna: mgła ma barwę nieba w swoim kierunku ---
+// Zamienia mgłę we wszystkich materiałach gry. Dalej niż fogNear działa mgła sceny, a bliżej
+// tylko leciutki nalot, który oddziela plany bez bielenia trasy.
+Object.assign(THREE.ShaderChunk,{
+ fog_pars_vertex:`#ifdef USE_FOG
+ varying float vFogDepth;varying vec3 vFogColor;
+ ${HAZE}#endif`,
+ fog_vertex:`#ifdef USE_FOG
+ vFogDepth=-mvPosition.z;vFogColor=hazeColour((vec4(mvPosition.xyz,0.)*viewMatrix).xyz);
+ #endif`,
+ fog_pars_fragment:`#ifdef USE_FOG
+ uniform float fogNear;uniform float fogFar;varying float vFogDepth;varying vec3 vFogColor;
+ #endif`,
+ fog_fragment:`#ifdef USE_FOG
+ float fogFactor=1.-(1.-smoothstep(fogNear,fogFar,vFogDepth))*(1.-.05*smoothstep(20.,60.,vFogDepth));
+ gl_FragColor.rgb=mix(gl_FragColor.rgb,vFogColor,fogFactor);
+ #endif`,
+})
+
+// --- niebo: jeden trójkąt na cały ekran z panoramą z paint.js ---
+// Rysowany po nieprzezroczystych i na samym dnie głębi, więc liczy tylko piksele, których nic nie zasłania.
+function skyMesh(textures){
+ const {side,low,high}=SKY.pano,rad=Math.PI/180,tan=a=>Math.tan(a*rad)
+ const material=new T.ShaderMaterial({depthWrite:false,uniforms:{map:{value:textures.sky}},
+  vertexShader:`varying vec3 vDir;
+   void main(){
+   vec3 view=vec3(position.x/projectionMatrix[0][0],position.y/projectionMatrix[1][1],-1.);
+   vDir=(vec4(view,0.)*viewMatrix).xyz;gl_Position=vec4(position.xy,.999999,1.);}`,
+  fragmentShader:`uniform sampler2D map;varying vec3 vDir;
+   void main(){
+   float u=atan(vDir.x,-vDir.z)*${(1/(2*side*rad)).toFixed(6)}+.5;
+   float v=(vDir.y/max(length(vDir.xz),1e-4)-(${tan(low).toFixed(6)}))*${(1/(tan(high)-tan(low))).toFixed(6)};
+   gl_FragColor=texture2D(map,vec2(u,v));}`})
+ const g=new T.BufferGeometry();g.setAttribute('position',new T.Float32BufferAttribute([-1,-1,0,3,-1,0,-1,3,0],3))
+ const mesh=new T.Mesh(g,material)
+ mesh.frustumCulled=false;mesh.renderOrder=1;mesh.matrixAutoUpdate=false
+ return mesh
 }
 
 // --- szum do nieregularnych kształtów i barw (tylko przy budowie świata) ---
@@ -103,7 +142,10 @@ function shadeMapper(){
    const s=strength*falloff(q((i+.5)*texel-side-off,(j+.5)*texel+WORLD_FROM-d))
    if(s>0){const k=j*w+i;data[k]=Math.round(255-(255-data[k])*(1-s))}} // cienie się nakładają, nie sumują
  }
- const disc=(off,d,r,strength)=>fill(off,d,r,r,strength,(x,y)=>Math.hypot(x,y)/r)
+ // niskie słońce stoi z przodu: ślad jest wydłużony i przesunięty ku graczowi (i trochę w prawo)
+ const away=[-SUN[0],SUN[2]].map(v=>v/Math.hypot(SUN[0],SUN[2]))
+ const disc=(off,d,r,strength)=>{const rd=r*1.4
+  fill(off+away[0]*r*.4,d+away[1]*r*.4,r,rd,strength,(x,y)=>Math.hypot(x/r,y/rd))}
  // prostokąt o miękkich brzegach (mosty)
  const slab=(off,d,rx,rd,strength)=>fill(off,d,rx,rd,strength,(x,y)=>Math.max(1-(rx-Math.abs(x))/.9,1-(rd-Math.abs(y))/1.3,0))
  const at=(off,d)=>{
@@ -305,7 +347,7 @@ function shrink(textures){
  textures.relief.layers.dispose();textures.relief.path.dispose();textures.bed.dispose()
  if(!textures.made||textures.small)return
  textures.small=true
- for(const t of [textures.grass,textures.path]){
+ for(const t of [textures.grass,textures.path,textures.sky]){ // niebo zostaje to samo, w połowie rozdzielczości
   const from=t.image,c=document.createElement('canvas');c.width=from.width/2;c.height=from.height/2
   c.getContext('2d').drawImage(from,0,0,c.width,c.height);t.dispose();t.image=c;t.needsUpdate=true}
  for(const t of [textures.leaves,textures.decals]){t.dispose();t.mipmaps=t.mipmaps.slice(1);t.image=t.mipmaps[0];t.needsUpdate=true}
@@ -698,7 +740,7 @@ function buildWorld(scene,textures=paintTextures(),relief=true){
  // --- cienie na ziemi pod wszystkim, co stoi ---
  const ground=shadeMapper(),spot=V()
  for(const chunk of chunks)for(const [kind,list] of chunk.lists)for(const {m} of list){
-  if(kind==='bridge'){const d=-m.elements[14];ground.slab(m.elements[12]-path(d),d,SPAN+.4,1.8,SHADE.ground.bridge);continue}
+  if(kind==='bridge'){const d=-m.elements[14];ground.slab(m.elements[12]-path(d),d-.8,SPAN+.4,1.8,SHADE.ground.bridge);continue}
   const scale=Math.hypot(m.elements[0],m.elements[1],m.elements[2])
   for(const [x,z,r,type] of FOOTPRINTS[kind]??[]){
    spot.set(x,0,z).applyMatrix4(m);const d=-spot.z
@@ -740,7 +782,7 @@ function buildWorld(scene,textures=paintTextures(),relief=true){
  const linear=hex=>{const c=C(hex);return `vec3(${c.r.toFixed(4)},${c.g.toFixed(4)},${c.b.toFixed(4)})`}
  const waveMap={value:textures.relief.waves}
  // cień pomostu na wodzie: mosty stoją co 56 m od 20. metra (d wzdłuż trasy)
- const underDeck=d=>`c*=mix(vec3(1.),${shadeTint},${SHADE.water.toFixed(3)}*(1.-smoothstep(.7,2.,abs(mod(${d}-20.+28.,56.)-28.))));`
+ const underDeck=d=>`c*=mix(vec3(1.),${shadeTint},${SHADE.water.toFixed(3)}*(1.-smoothstep(.7,2.,abs(mod(${d}-19.2+28.,56.)-28.))));`
  // rzeka: trzy skale fal z jednej mapy nachyleń (drobne zmarszczki, nurt wzdłuż koryta, łagodna fala),
  // odbicie nieba zależne od kąta i słoneczne błyski, które z daleka gasną (bez migotania).
  // Przezroczystość jest udawana w shaderze: dno (piasek i otoczaki z paint.js) leży w głębi pod taflą,
@@ -765,10 +807,11 @@ function buildWorld(scene,textures=paintTextures(),relief=true){
   vec3 body=mix(${linear(0x52d6ee)},${linear(0x1795dc)},mid*mid);
   body*=1.+(flow.x*.14+flow.y*.06+wave.x*.12+small.y*.04)*near;
   body=mix(body,floor_,mix(.86,.16,smoothstep(.1,.8,depth)));
-  vec3 sky=mix(${linear(0xa9e0fb)},${linear(0x4aa4ee)},clamp(mirror.y*1.4,0.,1.));
+  vec3 sky=mix(${linear(0xd9dcf8)},${linear(0x4aa4ee)},clamp(mirror.y*1.8,0.,1.));
   vec3 c=mix(body,sky,clamp((.03+fresnel*.72+(mirror.x*.5-lean.y*.35)*.28*near)*(.55+.45*smoothstep(.02,.24,bank)),0.,.55));
-  float sun=max(dot(mirror,vec3(-.34,.52,-.78)),0.);
-  c+=vec3(1.,.97,.9)*(pow(sun,${glint}.)*(1.-smoothstep(14.,40.,dist))*.6+pow(sun,12.)*.09);
+  float sun=max(dot(mirror,${glsl(SUN)}),0.);
+  // złota ścieżka światła na wodzie w stronę niskiego słońca
+  c+=vec3(1.,.86,.6)*(pow(sun,${glint}.)*(1.-smoothstep(20.,55.,dist))*.6+pow(sun,14.)*.13);
   ${underDeck('vUv.y')}
   float foam=smoothstep(.06,.008,bank+flow.x*.03+small.y*.01);
   gl_FragColor=vec4(mix(c,vec3(.92,.97,1.),foam*.55),1.);`,false,{waveMap,bedMap:{value:textures.bed}})
@@ -899,7 +942,7 @@ function buildWorld(scene,textures=paintTextures(),relief=true){
  }
 
  // --- chmury: malowane płaszczyzny zwrócone do kamery ---
- const cloudMaterial=fog=>new T.MeshBasicMaterial({map:textures.cloud,transparent:true,opacity:.88,depthWrite:false,fog,alphaTest:.02})
+ const cloudMaterial=()=>new T.MeshBasicMaterial({map:textures.cloud,color:0xfff1e8,transparent:true,opacity:.88,depthWrite:false,alphaTest:.02})
  function billboards(spots,material){
   const pos=[],uv=[],idx=[]
   spots.forEach(([x,y,z,w,h,flip],i)=>{
@@ -1007,33 +1050,28 @@ function buildWorld(scene,textures=paintTextures(),relief=true){
   material.fog=false
   material.onBeforeCompile=(shader,gl)=>{
    before.call(material,shader,gl);shader.uniforms.haze=haze
-   const c=(FOG>>16&255)/255,g=(FOG>>8&255)/255,bl=(FOG&255)/255
    shader.fragmentShader='uniform float haze;\n'+shader.fragmentShader.replace('#include <dithering_fragment>',
-    `gl_FragColor.rgb=mix(gl_FragColor.rgb,vec3(${c.toFixed(3)},${g.toFixed(3)},${bl.toFixed(3)}),haze);`)
+    `gl_FragColor.rgb=mix(gl_FragColor.rgb,${glsl(horizonParts(0))},haze);`) // zamek stoi na wprost
   }
   material.customProgramCacheKey=()=>'haze-'+name
   return material
  }
  // mocniejszy sprzęt: Standard, żeby złocenia, dachy i okna błyszczały jak w reszcie świata
- const stoneWalls=(Kind,options,finish={})=>hazed(painted(new Kind({vertexColors:true,emissive:0x2a1c28,...finish}),textures,options))
+ const stoneWalls=(Kind,options,finish={})=>hazed(painted(new Kind({vertexColors:true,emissive:0x3a2430,...finish}),textures,options))
  const {roughness,metalness}=MATERIALS.world.castle
  const castleMat=stoneWalls(T.MeshStandardMaterial,{relief,wall:relief,low:!relief},{roughness,metalness})
  const castle=new T.Mesh(castleGeo,castleMat),castleX=path(CASTLE_D-6)
  castle.position.set(castleX,0,-CASTLE_D);root.add(castle);tiers(castle,castleMat,stoneWalls(T.MeshLambertMaterial,{low:true}))
  castle.add(still(leafMesh(castleGeo.userData.cards.map(c=>[new T.Matrix4(),c]),hazed(foliage(textures)))))
 
- // --- chmury wędrują razem z kamerą ---
- const spots=[]
- for(let q=0;q<14;q++){
-  const w=8+deco()*7
-  spots.push([-55+deco()*110,13+deco()*13,-(40+deco()*20),w,w*(.42+deco()*.12),deco()<.5])}
- const sky=billboards(spots,cloudMaterial(false));root.add(sky)
+ // --- niebo ze słońcem, chmurami, górami i daleką tęczą ---
+ root.add(skyMesh(textures))
 
  let level='high'
  return {
   castle,chunks,shadeAt:ground.at,
   // obłoki u stóp tęczowych bram (spots: [x,y,z,szerokość,wysokość,odbicie])
-  clouds(spots){root.add(billboards(spots,cloudMaterial(true)))},
+  clouds(spots){root.add(billboards(spots,cloudMaterial()))},
   update(dist,dt,camera){
    time.value=(time.value+dt)%1000
    windTime.value=(windTime.value+dt)%(400*Math.PI)
@@ -1041,13 +1079,12 @@ function buildWorld(scene,textures=paintTextures(),relief=true){
    for(let i=0;i<chunks.length;i++){
     const c=chunks[i];c.group.visible=c.from<dist+ahead&&c.from+CHUNK>dist-14}
    gateMesh.visible=FINISH-dist<ahead+6
-   sky.position.z=-dist;sky.updateMatrix()
    // daleki zamek rysujemy bliżej (przed płaszczyzną obcinania), jako małą sylwetkę w mgiełce
    const dx=castleX-camera.position.x,dz=-CASTLE_D-camera.position.z,far=Math.hypot(dx,dz)
    const k=Math.min(1,112/far)
    castle.position.set(camera.position.x+dx*k,0,camera.position.z+dz*k)
    castle.scale.setScalar(Math.max(k,.42))
-   haze.value=ease(55,230,far)*.68
+   haze.value=ease(60,240,far)*.5
   },
   setQuality(value){
    level=value
@@ -1056,7 +1093,6 @@ function buildWorld(scene,textures=paintTextures(),relief=true){
    for(const c of chunks){
     for(const m of c.fine)m.visible=!low
     for(const m of c.leaves)m.count=low?m.userData.half:m.userData.all}
-   sky.visible=!low
    // mapa cieni ziemi nie jest rysowana na low (wróci sama po powrocie na high)
    if(low){shrink(textures);soilShade.dispose()}
   }

@@ -65,18 +65,57 @@ const SHADE={
 }
 const shadeTint=`vec3(${SHADE.tint.join(',')})`
 
+// Bajkowe późne popołudnie: jeden kierunek słońca i jedna paleta dla nieba (paint.js), świateł
+// (game.js), mgły i mgiełki zamku (world.js), odbić i wody.
+const SKY={
+ azimuth:-10,   // stopnie w bok od kierunku trasy; ujemny to w lewo
+ elevation:20,  // wysokość słońca nad horyzontem
+ // niebo od góry: [wysokość w stopniach, barwa]; poniżej 2,5° przechodzi w barwę horyzontu
+ stops:[[40,0x5799e6],[24,0x74b2f2],[13,0x9fcdf8],[7.5,0xc6dcfb],[4.5,0xe6dcf2],[2.2,0xf7d9d8]],
+ haze:0xe3dbef, // horyzont i barwa oddali (lawendowa: złote gwiazdki się od niej odcinają)
+ warm:0xf4dbd3, // to samo w stronę słońca
+ sunlight:0xffd8aa,sunPower:2.7,                    // ciepłe, niskie słońce
+ skylight:0xfff8f6,bounce:0xffdfc2,skyPower:2.75,    // jasne światło nieba i ciepłe odbite od ziemi
+ // panorama nieba: pół zakresu w bok i zakres wysokości, w stopniach
+ mountains:[0x9e96d8,0x6e86cc], // dalsze i bliższe pasmo gór
+ pano:{side:80,low:-4,high:40},
+}
+const SUN=(()=>{const a=SKY.azimuth*Math.PI/180,e=SKY.elevation*Math.PI/180
+ return [Math.sin(a)*Math.cos(e),Math.sin(e),-Math.cos(a)*Math.cos(e)]})()
+const rgbParts=hex=>[(hex>>16&255)/255,(hex>>8&255)/255,(hex&255)/255]
+const glsl=list=>`vec${list.length}(${list.map(v=>v.toFixed(4)).join(',')})`
+// barwa horyzontu w kierunku azymutu (stopnie): bliżej słońca cieplejsza
+function horizonParts(azimuth){
+ const s=Math.max(0,Math.cos((azimuth-SKY.azimuth)*Math.PI/180))**6,a=rgbParts(SKY.haze),b=rgbParts(SKY.warm)
+ return a.map((v,i)=>v+(b[i]-v)*s)
+}
+// to samo w shaderze, dla kierunku od kamery w układzie świata
+const HAZE=`vec3 hazeColour(vec3 away){
+ float across=1./max(length(away.xz),1e-4),s=max(dot(away.xz,${glsl([SUN[0],SUN[2]].map(v=>v/Math.hypot(SUN[0],SUN[2])))}),0.)*across;
+ float s2=s*s;vec3 low=mix(${glsl(rgbParts(SKY.haze))},${glsl(rgbParts(SKY.warm))},s2*s2*s2);
+ // oddal ma barwę tego, co na panoramie jest za nią (mgiełka, fioletowe góry, niebo nad nimi), więc dochodzące
+ // drzewa i bramy nie pojawiają się jasną plamą; up to sinus wysokości nad horyzontem
+ float up=away.y/max(length(away),1e-4);
+ vec3 tint=mix(low,mix(${glsl(rgbParts(SKY.mountains[0]))},low,.3),smoothstep(-.009,.025,up));
+ // grań jest niska w środku doliny i wyższa po bokach (jak na panoramie w paint.js)
+ float ridge=.024+.04*(.3+.7*smoothstep(.09,.43,abs(away.x*across-.035)));
+ tint=mix(tint,${glsl(rgbParts(SKY.stops[4][1]))},smoothstep(ridge-.008,ridge+.018,up));
+ return mix(tint,${glsl(rgbParts(SKY.stops[3][1]))},smoothstep(.08,.17,up));
+}
+`
+
 // Otoczenie do odbić liczone w shaderze (bez tekstur): niebo, ciemniejszy pas drzew, ziemia,
-// słońce z tego samego kierunku co światło w grze i jasna plama z przodu. Barwy liniowe.
+// słońce z tego samego kierunku co światło w grze i jasna plama z tyłu kamery. Barwy liniowe.
 const SURROUNDINGS=`
 vec3 surroundings(vec3 r,float rough){
  float soft=rough*.6+.03;
- vec3 sky=mix(vec3(.72,.84,.95),vec3(.2,.42,.86),smoothstep(0.,.85,r.y));
- vec3 c=mix(vec3(.44,.31,.15),sky,smoothstep(-soft,soft,r.y));
+ vec3 sky=mix(vec3(.93,.7,.66),vec3(.2,.42,.86),smoothstep(0.,.6,r.y));
+ vec3 c=mix(vec3(.46,.31,.15),sky,smoothstep(-soft,soft,r.y));
  float trees=(1.-smoothstep(.04,.2+soft,abs(r.y-.07)))*(.55+.45*sin(r.x*11.+r.z*3.)*sin(r.z*7.));
  c=mix(c,vec3(.12,.25,.12),trees*(1.-rough)*.6);
- float sun=max(dot(r,vec3(-.47,.79,.39)),0.),window=max(dot(r,vec3(.62,.3,.72)),0.);
- c+=vec3(1.,.92,.72)*pow(sun,mix(260.,10.,rough))*mix(5.,.5,rough);
- c+=vec3(1.,.97,.92)*pow(window,mix(70.,6.,rough))*mix(1.5,.3,rough);
+ float sun=max(dot(r,${glsl(SUN)}),0.),window=max(dot(r,vec3(.62,.3,.72)),0.);
+ c+=vec3(1.,.82,.52)*pow(sun,mix(260.,10.,rough))*mix(5.,.5,rough);
+ c+=vec3(1.,.93,.9)*pow(window,mix(70.,6.,rough))*mix(1.5,.3,rough);
  return c;
 }
 // odbicie dla normalnej i kierunku do kamery w układzie widoku; f0: barwa odbicia na wprost
@@ -87,7 +126,7 @@ vec3 mirrored(vec3 n,vec3 viewPosition,vec3 f0,float rough){
  return surroundings((vec4(reflect(-eye,n),0.)*viewMatrix).xyz,rough)*fresnel;
 }
 `
-// dokłada odbicie do zwykłego MeshStandardMaterial (gwiazdki)
+// dokłada odbicie do zwykłego MeshStandardMaterial (gwiazdki); mgła działa na nie słabiej, żeby było je widać
 function shiny(material,reflect){
  material.onBeforeCompile=shader=>{
   shader.fragmentShader=shader.fragmentShader
@@ -96,7 +135,8 @@ function shiny(material,reflect){
     `outgoingLight+=mirrored(normal,vViewPosition,material.specularColor,roughnessFactor)*${reflect.toFixed(2)};
    // ostry biały błysk przesuwa się, gdy gwiazdka się obraca
    outgoingLight+=vec3(1.,.97,.9)*pow(max(dot(reflect(-normalize(vViewPosition),normal),normalize(vec3(-.45,.36,.82))),0.),36.)*${reflect.toFixed(2)};
-   #include <opaque_fragment>`)}
+   #include <opaque_fragment>`)
+   .replace('#include <fog_fragment>',THREE.ShaderChunk.fog_fragment.replace('vFogColor,fogFactor','vFogColor,fogFactor*.6'))}
  material.customProgramCacheKey=()=>'shiny'+reflect
  return material
 }
